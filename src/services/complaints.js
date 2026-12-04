@@ -3,7 +3,7 @@ import { audit, notify, setVenueMaintenance } from "../utils/index.js";
 import { ADMIN_ROLES, requireRole } from "./authorization.js";
 
 export function raiseComplaint(data, actor) {
-  requireRole(actor, [...ADMIN_ROLES, "HOD", "Faculty/Staff", "Student"], "Your role cannot submit campus complaints.");
+  requireRole(actor, [...ADMIN_ROLES, "Faculty/Staff", "Student"], "Your role cannot submit campus complaints.");
   if (!data.category || data.description.trim().length < 8) throw new Error("Choose a category and describe the issue in at least 8 characters.");
   const now = new Date().toISOString();
   const item = insert("complaints", { ...data, raisedBy: actor.id, priority: data.priority || "medium", status: "open", assignedTo: null, resolutionNote: "", createdAt: now, resolvedAt: null, timeline: [{ status: "open", note: "Complaint submitted", at: now, by: actor.id }] });
@@ -15,15 +15,18 @@ export function raiseComplaint(data, actor) {
 export function updateComplaint(id, changes, actor) {
   const item = getAll("complaints").find((x) => x.id === id);
   if (!item) throw new Error("Complaint not found.");
-  const allowedFields = ["status", "resolutionNote", "note", "assignedTo", "priority", "departmentId"];
+  const allowedFields = ["status", "resolutionNote", "note", "assignedTo", "priority", "departmentId", "completionPhoto"];
   if (Object.keys(changes).some((key) => !allowedFields.includes(key))) throw new Error("This complaint update contains unsupported fields.");
   if (actor.role === "Maintenance Staff") {
     if (item.assignedTo !== actor.id || changes.assignedTo !== undefined || changes.priority !== undefined || changes.departmentId !== undefined) throw new Error("You can only update tasks assigned to you.");
     if (changes.status && !["in_progress", "resolved"].includes(changes.status)) throw new Error("Maintenance staff can mark assigned tasks in progress or resolved.");
+    if (changes.status === "resolved" && (!(changes.resolutionNote || changes.note || "").trim() || !changes.completionPhoto)) throw new Error("Add work details and upload completion evidence before resolving this complaint.");
   } else {
-    requireRole(actor, [...ADMIN_ROLES, "HOD"], "Your role cannot manage complaint status.");
+    if (changes.completionPhoto !== undefined) throw new Error("Only assigned Maintenance Staff can upload completion evidence.");
+    requireRole(actor, ADMIN_ROLES, "Your role cannot manage complaint status.");
     if (changes.status && !["open", "assigned", "in_progress", "resolved"].includes(changes.status)) throw new Error("Choose a valid complaint status.");
     if (changes.priority && !["low", "medium", "high", "critical"].includes(changes.priority)) throw new Error("Choose a valid complaint priority.");
+    if (changes.assignedTo && !getAll("users").some((user) => user.id === changes.assignedTo && user.role === "Maintenance Staff")) throw new Error("Assign the complaint to a Maintenance Staff account.");
   }
   const status = changes.status || item.status, now = new Date().toISOString();
   const note = changes.resolutionNote || changes.note ||

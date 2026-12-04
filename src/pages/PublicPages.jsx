@@ -25,7 +25,7 @@ export function PublicNavbar({ theme, onTheme, onAuth }) {
         <span className="public-logo-mark">C</span>
         <span className="public-brand-copy">
           <strong>CampusSphere</strong>
-          <small>One campus. One platform.</small>
+          <small>One connected campus platform.</small>
         </span>
       </Link>
       <nav className={open ? "public-nav open" : "public-nav"} aria-label="Public navigation">
@@ -60,19 +60,22 @@ const modules = [
 ];
 
 const roleDescriptions = [
-  ["Super admin", "Oversees user access, campus settings and system-wide operations."],
-  ["Campus administrator", "Coordinates campus approvals, venues, records and reports."],
-  ["HOD", "Reviews department requests and follows student and facilities activity."],
-  ["Faculty / staff", "Records arrivals, requests halls and supports student services."],
-  ["Student", "Requests a gate pass, joins events and reports campus issues."],
-  ["Security personnel", "Checks gate-pass QR codes and campus movement."],
-  ["Maintenance staff", "Works on assigned complaints and records their resolution."],
-  ["Event coordinator", "Organizes events, manages participants and records attendance."]
+  ["Super admin", "Manages users, departments, approvals, reports and application settings."],
+  ["Campus administrator", "Monitors campus operations, assigns responsibilities, reviews requests and escalates serious issues."],
+  ["HOD", "Reviews department requests and events, monitors attendance, and forwards important issues to campus administration."],
+  ["Faculty / staff", "Submits leave and OD requests, manages assigned events, raises complaints, and shares department announcements."],
+  ["Student", "Requests gate passes, submits event OD requests, registers for events, tracks complaints, and reads campus announcements."],
+  ["Security personnel", "Verifies approved passes, records entry and exit, and reports suspicious activity."],
+  ["Maintenance staff", "Resolves assigned complaints, uploads completion evidence, and reports unavailable materials."],
+  ["Event coordinator", "Creates assigned events, manages registrations and attendance, and publishes event announcements."]
 ];
 const demoAccounts = [
   ["Super admin", "superadmin@campus.edu"],
   ["Admin", "admin@campus.edu"],
-  ["HOD", "hod.cse@campus.edu"],
+  ["HOD · CSE", "hod.cse@campus.edu"],
+  ["HOD · ECE", "hod.ece@campus.edu"],
+  ["HOD · MECH", "hod.mech@campus.edu"],
+  ["HOD · CIVIL", "hod.civil@campus.edu"],
   ["Faculty", "faculty@campus.edu"],
   ["Student", "student@campus.edu"],
   ["Security", "security@campus.edu"],
@@ -91,7 +94,7 @@ export function LandingPage({ theme, onTheme, onLogin }) {
       <section className="public-hero">
         <div className="public-hero-grid">
           <Reveal className="public-hero-copy">
-            <h1>One campus.<br /><span>One platform.</span></h1>
+            <h1>Campus life.<br /><span>Connected.</span></h1>
             <p>CampusSphere brings latecomer tracking, room availability, hall booking, gate passes, events and complaints into a single web app, with the right view for every person on campus.</p>
             <div className="public-hero-actions">
               <button className="button button-primary" type="button" onClick={() => openAuth("signup")}>Create your account <ArrowRight size={16} /></button>
@@ -119,7 +122,7 @@ export function LandingPage({ theme, onTheme, onLogin }) {
         <Reveal className="public-section-heading"><span className="eyebrow">About CampusSphere</span><h2>Campus work shouldn’t live in five different registers</h2></Reveal>
         <div className="about-grid">
           <Reveal className="about-card glass-card"><h3>The problem today</h3><ul><li>Manual latecomer and ID card records</li><li>Paper gate passes that are easy to misuse</li><li>Hall clashes and unclear room availability</li><li>Complaints with no tracking</li></ul></Reveal>
-          <Reveal className="about-card glass-card"><h3>What CampusSphere does</h3><ul><li>Digital records, approvals and QR verification</li><li>GPS geo-fencing for gate passes</li><li>Real-time room and hall availability</li><li>Automatic notifications and reports</li></ul></Reveal>
+          <Reveal className="about-card glass-card"><h3>What CampusSphere does</h3><ul><li>Digital records, approvals and QR verification</li><li>Student and gate-desk campus geofence checks</li><li>Real-time room and hall availability</li><li>In-app notifications and detailed reports</li></ul></Reveal>
         </div>
       </section>
 
@@ -291,7 +294,7 @@ function AuthLayout({ title, subtitle, children }) {
     <main className="auth-page">
       <aside className="auth-art">
         <Link className="public-brand" to="/"><span className="public-logo-mark">C</span><span>CampusSphere</span></Link>
-        <div><span className="public-eyebrow">SMART CAMPUS OPERATIONS</span><h1>One campus.<br /><em>One platform.</em></h1><p>Your shared space for smarter campus operations.</p></div>
+        <div><span className="public-eyebrow">SMART CAMPUS OPERATIONS</span><h1>Campus life.<br /><em>Connected.</em></h1><p>Your shared space for smarter campus operations.</p></div>
       </aside>
       <section className="auth-form-side"><div className="auth-card glass-card"><div className="auth-heading"><h2>{title}</h2><p>{subtitle}</p></div>{children}</div></section>
     </main>
@@ -354,7 +357,7 @@ export function SignupPage({ toast }) {
     finally { setBusy(false); }
   }
   if (success) return <AuthLayout title="Registration submitted" subtitle="Your account is waiting for approval.">
-    <div className="approval-success"><CheckCircle2 size={34} /><p><strong>Waiting for approval</strong></p><p>A Super Admin or HOD must approve your account before you can sign in.</p><Link className="button button-primary" to="/login">Back to login</Link></div>
+    <div className="approval-success"><CheckCircle2 size={34} /><p><strong>Waiting for approval</strong></p><p>A Super Admin must approve your account before you can sign in.</p><Link className="button button-primary" to="/login">Back to login</Link></div>
   </AuthLayout>;
   return <AuthLayout title="Create your account" subtitle="Student and Faculty / Staff accounts require approval.">
     {error && <div className="error-box" role="alert">{error}</div>}
@@ -376,8 +379,32 @@ export function SignupPage({ toast }) {
 export function ForgotPasswordPage({ toast }) {
   const [step, setStep] = React.useState(1), [email, setEmail] = React.useState("");
   const [error, setError] = React.useState("");
-  function findAccount(event) {
+  const [emailSent, setEmailSent] = React.useState(false);
+  React.useEffect(() => {
+    if (!supabase || !window.location.hash.includes("type=recovery")) return;
+    supabase.auth.getSession().then(({ data, error: sessionError }) => {
+      if (sessionError) { setError(sessionError.message); return; }
+      if (!data.session?.user) { setError("This reset link is invalid or has expired. Request a new one."); return; }
+      setEmail(data.session.user.email || "");
+      setStep(2);
+    });
+  }, []);
+  async function findAccount(event) {
     event.preventDefault();
+    if (supabase) {
+      setError("");
+      try {
+        const { error: resetError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo: `${window.location.origin}/forgot-password`
+        });
+        if (resetError) { setError(resetError.message); return; }
+        setEmailSent(true);
+        setStep(3);
+      } catch (requestError) {
+        setError(requestError.message || "Could not request a password-reset email.");
+      }
+      return;
+    }
     const user = getAll("users").find((item) => item.email.toLowerCase() === email.trim().toLowerCase());
     if (!user) { setError("No CampusSphere account was found with that email."); return; }
     setError(""); setStep(2);
@@ -387,20 +414,34 @@ export function ForgotPasswordPage({ toast }) {
     const data = Object.fromEntries(new FormData(event.currentTarget));
     if (data.password.length < 10) { setError("Password must contain at least 10 characters."); return; }
     if (data.password !== data.confirmPassword) { setError("Passwords do not match."); return; }
-    const user = getAll("users").find((item) => item.email.toLowerCase() === email.trim().toLowerCase());
-    if (!user) { setError("No CampusSphere account was found with that email."); return; }
     if (supabase) {
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(email.trim());
-      if (resetError) { setError(resetError.message); return; }
+      try {
+        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) { setError(sessionError.message); return; }
+        if (!sessionData.session?.user || sessionData.session.user.email?.toLowerCase() !== email.toLowerCase()) {
+          setError("Open the password-reset link sent to your email before choosing a new password.");
+          return;
+        }
+        const { error: updateError } = await supabase.auth.updateUser({ password: data.password });
+        if (updateError) { setError(updateError.message); return; }
+      } catch (updateRequestError) {
+        setError(updateRequestError.message || "Could not update your Supabase Auth password.");
+        return;
+      }
+    } else {
+      const user = getAll("users").find((item) => item.email.toLowerCase() === email.trim().toLowerCase());
+      if (!user) { setError("No CampusSphere account was found with that email."); return; }
+      update("users", user.id, { password: data.password });
     }
-    update("users", user.id, { password: data.password });
-    setStep(3); toast("Password reset successfully.", "success");
+    setEmailSent(false);
+    setStep(4); toast("Password changed successfully.", "success");
   }
-  return <AuthLayout title={step === 3 ? "Password reset" : "Reset your password"} subtitle={step === 1 ? "Enter your campus email to continue." : step === 2 ? "Set a new password for this demo account." : "You can now sign in with your new password."}>
+  return <AuthLayout title={step === 4 ? "Password reset" : emailSent ? "Check your email" : "Reset your password"} subtitle={step === 1 ? "Enter your campus email to continue." : step === 2 ? "Choose a new password using your verified reset link." : emailSent ? "Use the secure link in your email to set a new password." : "You can now sign in with your new password."}>
     {error && <div className="error-box" role="alert">{error}</div>}
     {step === 1 && <form className="auth-form" onSubmit={findAccount}><label className="field"><span>Campus email</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></label><button className="button button-primary auth-submit" type="submit">Continue <ArrowRight size={16} /></button></form>}
     {step === 2 && <form className="auth-form" onSubmit={resetPassword}><label className="field"><span>New password</span><input name="password" type="password" minLength={10} required /></label><label className="field"><span>Confirm password</span><input name="confirmPassword" type="password" minLength={10} required /></label><button className="button button-primary auth-submit" type="submit">Set password <ArrowRight size={16} /></button></form>}
-    {step === 3 && <div className="approval-success"><CheckCircle2 size={34} /><p>Password changed successfully.</p><Link className="button button-primary" to="/login">Go to login</Link></div>}
+    {step === 3 && emailSent && <div className="approval-success"><Mail size={34} /><p>If the address is registered, a secure password-reset link is on its way.</p><button className="text-button" type="button" onClick={() => { setStep(1); setEmailSent(false); }}>Try another email</button></div>}
+    {step === 4 && <div className="approval-success"><CheckCircle2 size={34} /><p>Password changed successfully.</p><Link className="button button-primary" to="/login">Go to login</Link></div>}
   </AuthLayout>;
 }
 

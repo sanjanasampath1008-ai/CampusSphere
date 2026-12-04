@@ -1,27 +1,36 @@
 import { getAll, insert, update } from "../data/db.js";
 import { audit, notify, venueClash } from "../utils/index.js";
 import { ADMIN_ROLES, requireRole } from "./authorization.js";
+import { hasOpenEscalation, resolveEscalation } from "./communications.js";
 
 export function createEvent(data, actor) {
   requireRole(actor, [...ADMIN_ROLES, "Event Coordinator", "Faculty/Staff"], "Your role cannot create an event.");
   if (!data.title.trim() || !data.description.trim() || Number(data.maxParticipants) < 1) throw new Error("Complete the event title, description and participant capacity.");
   if (getAll("venues").find((x) => x.id === data.venueId)?.status === "maintenance") throw new Error("This venue is under maintenance.");
   if (venueClash(data.venueId, data.date, data.startTime, data.endTime)) throw new Error("This venue already has an approved booking or event.");
-  const item = insert("events", { ...data, coordinatorId: actor.id, departmentId: actor.departmentId, maxParticipants: Number(data.maxParticipants), teamSize: Number(data.teamSize || 1), status: "pending_hod" });
-  getAll("users").filter((x) => x.role === "HOD" && x.departmentId === actor.departmentId).forEach((x) => notify(x.id, `New event for approval: ${item.title}`, "/events"));
+  const adminCreated = ADMIN_ROLES.includes(actor.role);
+  const item = insert("events", { ...data, coordinatorId: actor.id, departmentId: actor.departmentId, maxParticipants: Number(data.maxParticipants), teamSize: Number(data.teamSize || 1), status: adminCreated ? "approved" : "pending_hod" });
+  if (!adminCreated) getAll("users").filter((x) => x.role === "HOD" && x.departmentId === actor.departmentId).forEach((x) => notify(x.id, `New event for approval: ${item.title}`, "/events"));
+  else getAll("users").filter((x) => x.role === "Student").forEach((x) => notify(x.id, `Registration is open for ${item.title}.`, "/events"));
   audit(actor.id, "Created event", item.title); return item;
 }
 export function decideEvent(id, decision, remarks, actor) {
   const item = getAll("events").find((x) => x.id === id);
   if (!item) throw new Error("Event not found.");
+  if (!["approve", "reject"].includes(decision)) throw new Error("Choose approve or reject.");
   const authorized = actor.role === "Super Admin" && item.status.startsWith("pending") ||
     (actor.role === "HOD" && item.status === "pending_hod" && item.departmentId === actor.departmentId) ||
-    (actor.role === "Campus Administrator" && item.status === "pending_admin");
-  if (!authorized || !["approve", "reject"].includes(decision)) throw new Error("This event is not awaiting your approval.");
+    (actor.role === "Campus Administrator" && (item.status === "pending_admin" ||
+      hasOpenEscalation("Event proposal", item.id, "Campus Administrator")));
+  if (!authorized || item.coordinatorId === actor.id && actor.role !== "Super Admin") throw new Error("This event is not awaiting your approval.");
   if (decision === "approve" && getAll("venues").find((x) => x.id === item.venueId)?.status === "maintenance") throw new Error("This venue is under maintenance and cannot be approved.");
   if (decision === "approve" && venueClash(item.venueId, item.date, item.startTime, item.endTime, id)) throw new Error("The venue now has a conflicting booking or event.");
   const status = decision === "reject" ? "rejected" : item.status === "pending_hod" ? "pending_admin" : "approved";
   update("events", id, { status, remarks });
+  if (actor.role === "Campus Administrator" && hasOpenEscalation("Event proposal", id, "Campus Administrator")) {
+    const escalation = getAll("escalations").find((record) => record.recordId === id && record.recordType === "Event proposal" && record.status === "open");
+    if (escalation) resolveEscalation(escalation.id, actor);
+  }
   audit(actor.id, `${decision === "reject" ? "Rejected" : "Approved"} event`, `${item.title}${remarks ? ` · ${remarks}` : ""}`);
   const coordinator = getAll("users").find((x) => x.id === item.coordinatorId);
   if (coordinator) notify(coordinator.id, `Your event "${item.title}" is ${status.replace("_", " ")}.`, "/events");
@@ -46,16 +55,16 @@ export function markAttendance(token, actor) {
   if (!item) throw new Error("Registration token not found.");
   if (item.attended) throw new Error("This registration has already been checked in.");
   const event = getAll("events").find((x) => x.id === item.eventId);
-  if (!event || ![...ADMIN_ROLES, "Event Coordinator", "Faculty/Staff"].includes(actor.role) ||
-    !ADMIN_ROLES.includes(actor.role) && event.coordinatorId !== actor.id) throw new Error("You are not the coordinator for this event.");
+  if (!event || !["Super Admin", "Event Coordinator", "Faculty/Staff"].includes(actor.role) ||
+    actor.role !== "Super Admin" && event.coordinatorId !== actor.id) throw new Error("You are not the coordinator for this event.");
   update("registrations", item.id, { attended: true, attendedAt: new Date().toISOString() });
   audit(actor.id, "Marked event attendance", item.id);
   notify(item.studentId, "Your event attendance is confirmed. Your certificate is ready after the event.", "/events");
   return item;
 }
 export function completeEvent(item, actor) {
-  requireRole(actor, [...ADMIN_ROLES, "Event Coordinator", "Faculty/Staff"], "Your role cannot complete this event.");
-  if (!ADMIN_ROLES.includes(actor.role) && item.coordinatorId !== actor.id) throw new Error("You can only complete events you coordinate.");
+  requireRole(actor, ["Super Admin", "Event Coordinator", "Faculty/Staff"], "Your role cannot complete this event.");
+  if (actor.role !== "Super Admin" && item.coordinatorId !== actor.id) throw new Error("You can only complete events you coordinate.");
   if (item.status !== "approved" || item.date > new Date().toISOString().slice(0, 10)) throw new Error("Only approved events on or before today can be completed.");
   const saved = update("events", item.id, { status: "completed" });
   audit(actor.id, "Completed event", item.title);

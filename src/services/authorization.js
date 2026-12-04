@@ -1,16 +1,20 @@
+export const SUPER_ADMIN_ROLES = ["Super Admin"];
 export const ADMIN_ROLES = ["Super Admin", "Campus Administrator"];
+export const CAMPUS_OPERATION_ROLES = [...ADMIN_ROLES, "HOD"];
+export const DEPARTMENT_ROLES = ["HOD", "Faculty/Staff"];
 
 const moduleRoles = {
-  people: ADMIN_ROLES,
+  people: SUPER_ADMIN_ROLES,
+  directory: ["Super Admin", "Campus Administrator", "HOD"],
   classrooms: [...ADMIN_ROLES, "HOD", "Faculty/Staff"],
-  latecomers: [...ADMIN_ROLES, "HOD", "Faculty/Staff", "Security Personnel"],
+  latecomers: [...ADMIN_ROLES, "HOD"],
   bookings: [...ADMIN_ROLES, "HOD", "Faculty/Staff", "Event Coordinator"],
   complaints: [...ADMIN_ROLES, "HOD", "Faculty/Staff", "Student", "Maintenance Staff"],
   gatepasses: [...ADMIN_ROLES, "HOD", "Faculty/Staff", "Student", "Security Personnel"],
-  security: [...ADMIN_ROLES, "Security Personnel"],
+  security: ["Super Admin", "Security Personnel"],
   events: [...ADMIN_ROLES, "HOD", "Faculty/Staff", "Student", "Event Coordinator"],
   notifications: ["Super Admin", "Campus Administrator", "HOD", "Faculty/Staff", "Student", "Security Personnel", "Maintenance Staff", "Event Coordinator"],
-  settings: ADMIN_ROLES
+  settings: SUPER_ADMIN_ROLES
 };
 
 export function canAccessModule(role, module) {
@@ -26,5 +30,5 @@ export function requireRole(actor, roles, message = "Your role cannot perform th
 }
 
 export function canViewAuditLogs(role) {
-  return isAdministrator(role);
+  return role === "Super Admin";
 }

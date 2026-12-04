@@ -3,7 +3,7 @@ import { audit, venueClash } from "../utils/index.js";
 import { ADMIN_ROLES, requireRole } from "./authorization.js";
 
 export function saveVenue(data, actor) {
-  requireRole(actor, [...ADMIN_ROLES, "HOD"], "Only campus administrators or HODs can manage classrooms.");
+  requireRole(actor, ADMIN_ROLES, "Only Super Admin or Campus Administrator can manage classrooms.");
   if (!data.name.trim() || !data.roomNo.trim() || Number(data.capacity) < 1) throw new Error("Add a room name, number and positive capacity.");
   const saved = data.id ? update("venues", data.id, data) : insert("venues", { ...data, status: "available" });
   audit(actor.id, data.id ? "Updated venue" : "Created venue", saved.name); return saved;

@@ -7,8 +7,9 @@ import { QRCodeSVG } from "qrcode.react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { CalendarDays, Download, Plus, Search, Users, DoorOpen, Clock3, Wrench, Shield, CalendarCheck, Building2, FileText, Check, X, MapPin, RotateCcw, Camera, CheckCircle2, Star, Printer, List, LayoutGrid, Filter, UserPlus, ClipboardCheck, ScanLine } from "lucide-react";
 import { getAll, getById, insert, remove, update, resetDemoData, themeStore } from "./data/db.js";
-import { supabase } from "./data/supabase.js";
-import { saveDepartment, saveUser, deleteUser } from "./services/users.js";
+import { isSupabaseConfigured, supabase } from "./data/supabase.js";
+import { projectInfo } from "./config/projectInfo.js";
+import { saveDepartment, saveUser, createUserAccount, deleteUser } from "./services/users.js";
 import { deleteVenue, findFreeVenues, saveVenue } from "./services/classrooms.js";
 import { cancelBooking, decideBooking, requestBooking } from "./services/bookings.js";
 import { recordLate, returnStudentId } from "./services/latecomers.js";
@@ -24,10 +25,10 @@ const users = () => getAll("users");
 const personName = (id) => users().find((x) => x.id === id)?.name || "Unknown";
 const venueName = (id) => getAll("venues").find((x) => x.id === id)?.name || "—";
 const isAdmin = (role) => ["Super Admin", "Campus Administrator"].includes(role);
-const canManage = (role) => ["Super Admin", "Campus Administrator", "HOD"].includes(role);
-const canRecordLate = (role) => ["Super Admin", "Campus Administrator", "HOD", "Faculty/Staff"].includes(role);
+const canManage = (role) => ["Super Admin", "Campus Administrator"].includes(role);
+const canRecordLate = (role) => ["Super Admin", "Campus Administrator", "HOD"].includes(role);
 const isApprover = (role) => ["Super Admin", "Campus Administrator", "HOD"].includes(role);
-const canApprovePass = (role) => ["Super Admin", "Campus Administrator", "HOD", "Faculty/Staff"].includes(role);
+const canApprovePass = (role) => ["Super Admin", "HOD"].includes(role);
 const chartColors = ["#6c5ce7", "#00a990", "#ff8a5b", "#4b78d2", "#dbaf3d"];
 const showDate = (d) => d ? format(new Date(`${d.slice(0, 10)}T00:00:00`), "MMM d, yyyy") : "—";
 const initials = (name = "") => name.split(" ").map((x) => x[0]).slice(0, 2).join("");
@@ -35,9 +36,23 @@ function refreshNow(refresh) { refresh(); }
 
 export function HomeScreen({ user, refresh }) {
   const allLate = canAccessModule(user.role, "latecomers") ? getAll("lateRecords").filter((x) => !["HOD", "Faculty/Staff"].includes(user.role) || x.departmentId === user.departmentId) : [];
-  const complaints = getAll("complaints").filter((x) => user.role === "Student" ? x.raisedBy === user.id : user.role === "Maintenance Staff" ? x.assignedTo === user.id : true);
-  const passes = getAll("gatePasses").filter((x) => user.role === "Student" ? x.studentId === user.id : canAccessModule(user.role, "gatepasses"));
-  const events = getAll("events").filter((x) => user.role !== "Student" || x.status === "approved" || getAll("registrations").some((r) => r.eventId === x.id && r.studentId === user.id));
+  const complaints = getAll("complaints").filter((x) =>
+    user.role === "Student" || user.role === "Faculty/Staff" ? x.raisedBy === user.id :
+      user.role === "Maintenance Staff" ? x.assignedTo === user.id :
+        user.role === "HOD" ? x.departmentId === user.departmentId : true
+  );
+  const passes = getAll("gatePasses").filter((x) => {
+    if (["Student", "Faculty/Staff"].includes(user.role)) return x.studentId === user.id;
+    if (!canAccessModule(user.role, "gatepasses")) return false;
+    if (user.role === "HOD") return users().find((person) => person.id === x.studentId)?.departmentId === user.departmentId;
+    if (user.role === "Security Personnel") return ["approved", "out", "completed"].includes(x.status);
+    return true;
+  });
+  const events = getAll("events").filter((x) => {
+    if (user.role === "Student") return x.status === "approved" || getAll("registrations").some((r) => r.eventId === x.id && r.studentId === user.id);
+    if (user.role === "HOD") return x.departmentId === user.departmentId;
+    return true;
+  });
   const bookings = canAccessModule(user.role, "bookings") ? getAll("bookings") : [];
   const venues = canAccessModule(user.role, "classrooms") ? getAll("venues") : [];
   const todayLate = allLate.filter((x) => x.date === today());
@@ -46,7 +61,7 @@ export function HomeScreen({ user, refresh }) {
   const now = new Date(), time = now.toTimeString().slice(0, 5);
   const free = venues.filter((v) => v.status === "available" && !bookings.some((b) => b.venueId === v.id && b.status === "approved" && b.date === today() && b.startTime <= time && b.endTime > time) && !events.some((e) => e.venueId === v.id && e.status === "approved" && e.date === today() && e.startTime <= time && e.endTime > time));
   const relevantStats = [
-    { label: "Pending approvals", value: bookings.filter((x) => x.status.startsWith("pending") && (user.role === "Super Admin" || user.role === "Campus Administrator" && x.status === "pending_admin" || user.role === "HOD" && x.status === "pending_hod" && users().find((u) => u.id === x.requestedBy)?.departmentId === user.departmentId)).length + events.filter((x) => x.status.startsWith("pending") && (user.role === "Super Admin" || user.role === "Campus Administrator" && x.status === "pending_admin" || user.role === "HOD" && x.status === "pending_hod" && x.departmentId === user.departmentId)).length + passes.filter((x) => x.status === "pending" && (user.role === "Super Admin" || user.role === "Campus Administrator" || ["HOD", "Faculty/Staff"].includes(user.role) && users().find((u) => u.id === x.studentId)?.departmentId === user.departmentId)).length, note: "Requests awaiting your review", icon: ClipboardCheck, tone: "purple", roles: ["Super Admin", "Campus Administrator", "HOD", "Faculty/Staff"] },
+    { label: "Pending approvals", value: bookings.filter((x) => x.status.startsWith("pending") && (user.role === "Super Admin" || user.role === "Campus Administrator" && (x.status === "pending_admin" || getAll("escalations").some((e) => e.recordId === x.id && e.recordType === "Hall booking" && e.status === "open")) || user.role === "HOD" && x.status === "pending_hod" && users().find((u) => u.id === x.requestedBy)?.departmentId === user.departmentId)).length + events.filter((x) => x.status.startsWith("pending") && (user.role === "Super Admin" || user.role === "Campus Administrator" && (x.status === "pending_admin" || getAll("escalations").some((e) => e.recordId === x.id && e.recordType === "Event proposal" && e.status === "open")) || user.role === "HOD" && x.status === "pending_hod" && x.departmentId === user.departmentId)).length + passes.filter((x) => x.status === "pending" && (user.role === "Super Admin" || user.role === "HOD" && users().find((u) => u.id === x.studentId)?.departmentId === user.departmentId)).length, note: "Requests awaiting your review", icon: ClipboardCheck, tone: "purple", roles: ["Super Admin", "Campus Administrator", "HOD"] },
     { label: "Today's late arrivals", value: todayLate.length, note: "Reported today", icon: Clock3, tone: "orange", module: "latecomers" },
     { label: user.role === "Student" ? "My complaints" : "Open complaints", value: complaints.filter((x) => x.status !== "resolved").length, note: user.role === "Student" ? "Raised by you" : "Facilities & support", icon: Wrench, tone: "teal", module: "complaints" },
     { label: "Outside campus", value: outside.length, note: "Active gate passes", icon: Shield, tone: "blue", roles: ["Super Admin", "Campus Administrator", "HOD", "Security Personnel"] },
@@ -88,9 +103,9 @@ export function UsersScreen({ user, toast, refresh }) {
   const pendingRows = userRows.filter((x) => x.status === "pending");
   const approvedRows = userRows.filter((x) => x.status !== "pending");
   const deptRows = getAll("departments").filter((x) => x.name.toLowerCase().includes(search.toLowerCase()));
-  function submit(e) {
+  async function submit(e) {
     e.preventDefault(); const data = Object.fromEntries(new FormData(e.currentTarget));
-    try { if (tab === "People") saveUser({ ...data, id: modal?.id, phone: data.phone || "" }, user); else saveDepartment({ ...data, id: modal?.id }, user); toast(`${tab === "People" ? "Person" : "Department"} saved.`); setModal(null); setError(""); refresh(); }
+    try { if (tab === "People") { const profile = { ...data, id: modal?.id, phone: data.phone || "" }; if (modal?.id) saveUser(profile, user); else await createUserAccount(profile, user); } else saveDepartment({ ...data, id: modal?.id }, user); toast(`${tab === "People" ? "Person" : "Department"} saved.`); setModal(null); setError(""); refresh(); }
     catch (err) { setError(err.message); }
   }
   return <><PageHeading eyebrow="CAMPUS DIRECTORY" title="People & departments" description="Manage the people and academic units that make campus work." actions={<Button onClick={() => setModal({})}><Plus size={15} /> Add {tab === "People" || tab === "Sign-ups" ? "person" : "department"}</Button>} />
@@ -100,7 +115,7 @@ export function UsersScreen({ user, toast, refresh }) {
       { key: "role", label: "Role", render: (x) => <Badge>{x.role}</Badge> },
       { key: "departmentId", label: "Department", render: (x) => getDepartmentName(x.departmentId) },
       { key: "registerNo", label: "Register no." },
-      { key: "actions", label: "", render: (x) => <div className="row-actions"><button className="text-button" onClick={() => setModal(x)}>Edit</button>{!roleUserIds.includes(x.id) && <button className="text-button danger-text" onClick={() => { if (window.confirm(`Remove ${x.name}?`)) { deleteUser(x.id, user); refresh(); toast("Person removed."); } }}>Remove</button>}</div> }
+      { key: "actions", label: "", render: (x) => <div className="row-actions"><button className="text-button" onClick={() => setModal(x)}>Edit</button><button className="text-button danger-text" onClick={() => { if (window.confirm(`Remove ${x.name}?`)) { try { deleteUser(x.id, user); refresh(); toast("Person removed."); } catch (error) { toast(error.message, "error"); } } }}>Remove</button></div> }
     ]} empty="No people match your search." /> : tab === "Departments" ? <DataTable rows={deptRows} columns={[
       { key: "name", label: "Department", render: (x) => <strong>{x.name}</strong> },
       { key: "people", label: "People", render: (x) => users().filter((u) => u.departmentId === x.id).length },
@@ -118,12 +133,34 @@ export function UsersScreen({ user, toast, refresh }) {
         <Select label="Role" name="role" defaultValue={modal.role || "Student"}>{["Super Admin", "Campus Administrator", "HOD", "Faculty/Staff", "Student", "Security Personnel", "Maintenance Staff", "Event Coordinator"].map((r) => <option key={r}>{r}</option>)}</Select>
         <Select label="Department" name="departmentId" defaultValue={modal.departmentId || getAll("departments")[0]?.id}>{getAll("departments").map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select>
         <Input label="Register / staff number" name="registerNo" defaultValue={modal.registerNo} required /><Input label="Phone" name="phone" defaultValue={modal.phone} />
-        {!modal.id ? <Input label="Password (minimum 10 characters)" name="password" type="password" minLength={10} required /> : <Input label="New password (optional, minimum 10 characters)" name="password" type="password" minLength={10} />}
+        {!modal.id ? <Input label="Initial password (minimum 10 characters)" name="password" type="password" minLength={10} required /> : !isSupabaseConfigured && <Input label="New password (optional, minimum 10 characters)" name="password" type="password" minLength={10} />}
       </> : <Input label="Department name" name="name" defaultValue={modal.name} required />}</div><div className="form-actions"><Button type="button" variant="secondary" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save changes</Button></div></form>
     </Modal>}
   </>;
 }
-const roleUserIds = ["u-admin", "u-campus", "u-hod-cse", "u-faculty", "u-student", "u-security", "u-maint", "u-coordinator"];
+
+export function DirectoryScreen({ user }) {
+  const [query, setQuery] = React.useState("");
+  const rows = users().filter((person) =>
+    (user.role !== "HOD" || person.departmentId === user.departmentId) &&
+    (user.role !== "HOD" || ["Student", "Faculty/Staff"].includes(person.role)) &&
+    person.role !== "Super Admin" &&
+    `${person.name} ${person.role} ${person.registerNo || ""} ${getDepartmentName(person.departmentId)}`
+      .toLowerCase().includes(query.toLowerCase())
+  );
+  return <>
+    <PageHeading eyebrow="CAMPUS DIRECTORY" title="People directory" description={user.role === "HOD" ? `Read-only students and Faculty/Staff in ${getDepartmentName(user.departmentId)}.` : "Read-only campus people directory. Department records and account administration are restricted."} />
+    <Card className="section-card">
+      <div className="toolbar"><SearchBox value={query} onChange={setQuery} placeholder="Search name, role, ID or department..." /></div>
+      <DataTable rows={rows} columns={[
+        { key: "name", label: "Name", render: (person) => <strong>{person.name}</strong> },
+        { key: "role", label: "Role", render: (person) => <Badge>{person.role}</Badge> },
+        { key: "departmentId", label: "Department", render: (person) => getDepartmentName(person.departmentId) },
+        { key: "registerNo", label: "Register / staff ID", render: (person) => person.registerNo || "—" }
+      ]} empty="No people match your search." />
+    </Card>
+  </>;
+}
 
 function currentAvailability(venue) {
   if (venue.status === "maintenance") return { label: "Under maintenance", status: "maintenance" };
@@ -192,12 +229,18 @@ export function ClassroomsScreen({ user, toast, refresh }) {
 }
 
 export function BookingsScreen({ user, toast, refresh }) {
-  const [tab, setTab] = React.useState("My bookings"), [requestOpen, setRequestOpen] = React.useState(false), [approval, setApproval] = React.useState(null), [remarks, setRemarks] = React.useState("");
+  const [tab, setTab] = React.useState(user.role === "HOD" ? "Department bookings" : "My bookings"), [requestOpen, setRequestOpen] = React.useState(false), [approval, setApproval] = React.useState(null), [remarks, setRemarks] = React.useState("");
   const [timelineVenue, setTimelineVenue] = React.useState(getAll("venues").find((x) => x.type === "hall")?.id || ""), [timelineDate, setTimelineDate] = React.useState(today());
   const venues = getAll("venues").filter((x) => x.type === "hall");
   const pendingForMe = (item) => (user.role === "HOD" && item.status === "pending_hod" && users().find((u) => u.id === item.requestedBy)?.departmentId === user.departmentId) ||
-    (["Campus Administrator", "Super Admin"].includes(user.role) && item.status === "pending_admin") || (user.role === "Super Admin" && item.status.startsWith("pending"));
-  const rows = getAll("bookings").filter((x) => tab === "My bookings" ? x.requestedBy === user.id : tab === "Pending approvals" ? pendingForMe(x) : true)
+    (user.role === "Campus Administrator" && (item.status === "pending_admin" || getAll("escalations").some((e) => e.recordId === item.id && e.recordType === "Hall booking" && e.status === "open"))) ||
+    (user.role === "Super Admin" && item.status.startsWith("pending"));
+  const scopedBookings = getAll("bookings").filter((item) =>
+    ["Super Admin", "Campus Administrator"].includes(user.role) ||
+    user.role === "HOD" && users().find((person) => person.id === item.requestedBy)?.departmentId === user.departmentId ||
+    item.requestedBy === user.id
+  );
+  const rows = scopedBookings.filter((x) => tab === "My bookings" ? x.requestedBy === user.id : tab === "Pending approvals" ? pendingForMe(x) : true)
     .sort((a, b) => b.date.localeCompare(a.date));
   function submit(e) {
     e.preventDefault(); const f = new FormData(e.currentTarget);
@@ -208,11 +251,12 @@ export function BookingsScreen({ user, toast, refresh }) {
     try { decideBooking(approval.id, decision, remarks, user); toast(decision === "approve" ? "Approval recorded." : "Request declined."); setApproval(null); setRemarks(""); refresh(); }
     catch (err) { toast(err.message, "error"); }
   }
-  const canRequest = ["Faculty/Staff", "HOD", "Event Coordinator", "Campus Administrator", "Super Admin"].includes(user.role);
+  const canRequest = ["Faculty/Staff", "HOD", "Event Coordinator"].includes(user.role);
+  const bookingTabs = ["My bookings", ...(user.role === "HOD" ? ["Department bookings"] : ["Super Admin", "Campus Administrator"].includes(user.role) ? ["Campus bookings"] : []), ...(isApprover(user.role) ? ["Pending approvals"] : [])];
   const slots = [...getAll("bookings").filter((x) => x.venueId === timelineVenue && x.date === timelineDate && x.status === "approved").map((x) => ({ ...x, kind: "Booking" })),
     ...getAll("events").filter((x) => x.venueId === timelineVenue && x.date === timelineDate && x.status === "approved").map((x) => ({ ...x, purpose: x.title, kind: "Event" }))].sort((a, b) => a.startTime.localeCompare(b.startTime));
   return <><PageHeading eyebrow="SPACE PLANNING" title="Hall bookings" description="A clear approval path for the moments that bring campus together." actions={canRequest && <Button onClick={() => setRequestOpen(true)}><Plus size={15} /> Request a hall</Button>} />
-    <div className="grid-2 booking-layout"><Card className="section-card"><div className="toolbar"><div className="switch-tabs">{["My bookings", ...(isApprover(user.role) ? ["Pending approvals"] : []), "All bookings"].map((x) => <button key={x} className={tab === x ? "active" : ""} onClick={() => setTab(x)}>{x}</button>)}</div></div>
+    <div className="grid-2 booking-layout"><Card className="section-card"><div className="toolbar"><div className="switch-tabs">{bookingTabs.map((x) => <button key={x} className={tab === x ? "active" : ""} onClick={() => setTab(x)}>{x}</button>)}</div></div>
       <DataTable rows={rows} columns={[
         { key: "purpose", label: "Request", render: (x) => <div><strong>{x.purpose}</strong><small className="muted" style={{ display: "block" }}>{venueName(x.venueId)} · {showDate(x.date)}</small></div> },
         { key: "time", label: "Time", render: (x) => `${x.startTime}–${x.endTime}` },
@@ -233,8 +277,8 @@ export function LateScreen({ user, toast, refresh }) {
   const [modal, setModal] = React.useState(false), [search, setSearch] = React.useState(""), [department, setDepartment] = React.useState("all");
   const [cardStatus, setCardStatus] = React.useState("all"), [from, setFrom] = React.useState(""), [to, setTo] = React.useState("");
   const [studentSearch, setStudentSearch] = React.useState(""), [selected, setSelected] = React.useState(null);
-  const departments = getAll("departments").filter((item) => !["HOD", "Faculty/Staff"].includes(user.role) || item.id === user.departmentId);
-  const visibleLateRecords = getAll("lateRecords").filter((item) => !["HOD", "Faculty/Staff"].includes(user.role) || item.departmentId === user.departmentId);
+  const departments = getAll("departments").filter((item) => user.role !== "HOD" || item.id === user.departmentId);
+  const visibleLateRecords = getAll("lateRecords").filter((item) => user.role !== "HOD" || item.departmentId === user.departmentId);
   const records = visibleLateRecords.filter((x) => (user.role !== "Student" || x.studentId === user.id) &&
     (department === "all" || x.departmentId === department) && (!from || x.date >= from) && (!to || x.date <= to) &&
     (cardStatus === "all" || (cardStatus === "collected" ? x.idCollected && !x.idReturned : x.idReturned || !x.idCollected)) &&
@@ -253,7 +297,7 @@ export function LateScreen({ user, toast, refresh }) {
     const key = date.toISOString().slice(0, 7);
     return { month: date.toLocaleDateString(undefined, { month: "short" }), arrivals: visibleLateRecords.filter((x) => x.date.startsWith(key)).length };
   });
-  const top = users().filter((x) => x.role === "Student" && (!["HOD", "Faculty/Staff"].includes(user.role) || x.departmentId === user.departmentId)).map((student) => ({ ...student, lateCount: visibleLateRecords.filter((x) => x.studentId === student.id).length })).filter((x) => x.lateCount).sort((a, b) => b.lateCount - a.lateCount).slice(0, 10);
+  const top = users().filter((x) => x.role === "Student" && (user.role !== "HOD" || x.departmentId === user.departmentId)).map((student) => ({ ...student, lateCount: visibleLateRecords.filter((x) => x.studentId === student.id).length })).filter((x) => x.lateCount).sort((a, b) => b.lateCount - a.lateCount).slice(0, 10);
   const canCreate = canRecordLate(user.role);
   return <><PageHeading eyebrow="STUDENT SERVICES" title={user.role === "Student" ? "My late arrivals" : "Late arrival register"} description={user.role === "Student" ? "Your recorded campus arrival history." : "A respectful, consistent record of arrivals and ID card returns."} actions={<>{canCreate && <Button onClick={() => { setSelected(null); setStudentSearch(""); setModal(true); }}><Plus size={15} /> Record arrival</Button>}<Button variant="secondary" onClick={() => window.print()}><Printer size={15} /> Print</Button><Button variant="secondary" onClick={() => csvDownload("late-arrivals.csv", [["Student", "Register no.", "Department", "Date", "Time", "Reason", "ID card", "Source"], ...records.map((x) => { const s = users().find((u) => u.id === x.studentId); return [s?.name, s?.registerNo, getDepartmentName(x.departmentId), x.date, x.time, x.reason, x.idReturned ? "Returned" : x.idCollected ? "Collected" : "Not collected", x.source]; })])}><Download size={15} /> Export CSV</Button></>} />
     <div className="stat-grid"><StatCard label="Arrivals this month" value={visibleLateRecords.filter((x) => x.date.startsWith(month)).length} icon={Clock3} tone="orange" note="Current month" /><StatCard label="ID cards to return" value={visibleLateRecords.filter((x) => x.idCollected && !x.idReturned).length} icon={ClipboardCheck} tone="purple" /><StatCard label="Repeat arrivals" value={new Set(visibleLateRecords.filter((x) => monthCount(x.studentId) >= threshold).map((x) => x.studentId)).size} icon={Users} tone="teal" note={`Threshold: ${threshold} / month`} /></div>
@@ -272,7 +316,7 @@ export function LateScreen({ user, toast, refresh }) {
       <Card className="section-card span-all"><div className="section-title"><div><h2>Most frequent arrivals</h2><p>Top 10 across all recorded dates</p></div></div><DataTable rows={top} columns={[{ key: "name", label: "Student" }, { key: "registerNo", label: "Register no." }, { key: "departmentId", label: "Department", render: (x) => getDepartmentName(x.departmentId) }, { key: "lateCount", label: "Late arrivals", render: (x) => <strong>{x.lateCount}</strong> }]} empty="No late arrivals recorded." /></Card>
     </div>}
     {modal && <Modal title="Record a late arrival" onClose={() => setModal(false)}><p className="muted small">Find a student by their name or register number. Department is filled from their profile.</p>
-      <div className="field student-picker"><span>Find student</span><input value={studentSearch} onChange={(e) => setStudentSearch(e.target.value)} placeholder="Search name or register number..." /><div className="student-pick-results">{users().filter((x) => x.role === "Student" && (!["HOD", "Faculty/Staff"].includes(user.role) || x.departmentId === user.departmentId) && studentSearch && `${x.name} ${x.registerNo}`.toLowerCase().includes(studentSearch.toLowerCase())).slice(0, 5).map((x) => <button key={x.id} onClick={() => { setSelected(x); setStudentSearch(x.name); }}>{x.name} · {x.registerNo} <small>{getDepartmentName(x.departmentId)}</small></button>)}</div></div>
+      <div className="field student-picker"><span>Find student</span><input value={studentSearch} onChange={(e) => setStudentSearch(e.target.value)} placeholder="Search name or register number..." /><div className="student-pick-results">{users().filter((x) => x.role === "Student" && (user.role !== "HOD" || x.departmentId === user.departmentId) && studentSearch && `${x.name} ${x.registerNo}`.toLowerCase().includes(studentSearch.toLowerCase())).slice(0, 5).map((x) => <button key={x.id} onClick={() => { setSelected(x); setStudentSearch(x.name); }}>{x.name} · {x.registerNo} <small>{getDepartmentName(x.departmentId)}</small></button>)}</div></div>
       {selected && <div className="selected-student"><span className="mini-avatar">{initials(selected.name)}</span><span><strong>{selected.name}</strong><small>{selected.registerNo} · {getDepartmentName(selected.departmentId)}</small></span><Check size={15} /></div>}
       <form onSubmit={submit}><input type="hidden" name="studentId" value={selected?.id || ""} /><div className="form-grid"><Input label="Date" type="date" name="date" defaultValue={today()} required /><Input label="Arrival time" type="time" name="time" defaultValue={new Date().toTimeString().slice(0, 5)} required /><Input label="Reason" name="reason" placeholder="Brief reason" required /><label className="check-row id-check"><input name="idCollected" type="checkbox" /> ID card collected</label></div><div className="form-actions"><Button type="button" variant="secondary" onClick={() => setModal(false)}>Cancel</Button><Button type="submit" disabled={!selected}>Save arrival</Button></div></form>
     </Modal>}
@@ -281,6 +325,7 @@ export function LateScreen({ user, toast, refresh }) {
 
 export function ComplaintsScreen({ user, toast, refresh }) {
   const [open, setOpen] = React.useState(false), [selected, setSelected] = React.useState(null), [search, setSearch] = React.useState("");
+  const [completionEvidence, setCompletionEvidence] = React.useState(null);
   const [statusFilter, setStatusFilter] = React.useState("all"), [priorityFilter, setPriorityFilter] = React.useState("all"), [photo, setPhoto] = React.useState(null), [assignId, setAssignId] = React.useState(""), [assignDepartment, setAssignDepartment] = React.useState("");
   const allRecords = getAll("complaints");
   React.useEffect(() => {
@@ -296,8 +341,16 @@ export function ComplaintsScreen({ user, toast, refresh }) {
   }, [allRecords.length, user.id, user.role]);
   const maintenance = users().filter((x) => x.role === "Maintenance Staff");
   const canManageComplaint = canManage(user.role), maintenanceRole = user.role === "Maintenance Staff";
-  const canRaise = [...["Super Admin", "Campus Administrator", "HOD", "Faculty/Staff", "Student"]].includes(user.role);
-  const all = allRecords.filter((x) => user.role === "Student" ? x.raisedBy === user.id : maintenanceRole ? x.assignedTo === user.id : true);
+  const canRaise = [...["Super Admin", "Campus Administrator", "Faculty/Staff", "Student"]].includes(user.role);
+  const all = allRecords.filter((x) =>
+    user.role === "Student" || user.role === "Faculty/Staff"
+      ? x.raisedBy === user.id
+      : maintenanceRole
+        ? x.assignedTo === user.id
+        : user.role === "HOD"
+          ? x.departmentId === user.departmentId
+          : true
+  );
   const rows = all.filter((x) => (statusFilter === "all" || x.status === statusFilter) && (priorityFilter === "all" || x.priority === priorityFilter) && `${x.category} ${x.description} ${personName(x.raisedBy)} ${venueName(x.venueId)}`.toLowerCase().includes(search.toLowerCase())).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   function submit(e) {
     e.preventDefault(); const f = new FormData(e.currentTarget);
@@ -328,10 +381,10 @@ export function ComplaintsScreen({ user, toast, refresh }) {
         { key: "createdAt", label: "Reported", render: (x) => showDate(x.createdAt.slice(0, 10)) },
         { key: "actions", label: "", render: (x) => <button className="text-button" onClick={() => { setSelected(x); setAssignId(x.assignedTo || ""); setAssignDepartment(x.departmentId || ""); }}>Details</button> }
       ]} empty="No complaints match your filters." /></Card>
-    {selected && <Modal title="Complaint details" onClose={() => setSelected(null)} wide><div className="complaint-detail-head"><div><Badge status={selected.priority}>{selected.priority}</Badge><Badge status={selected.status}>{selected.status.replace("_", " ")}</Badge><h3>{selected.category}</h3><p>{selected.description}</p></div>{selected.photoDataUrl && <img className="complaint-photo" src={selected.photoDataUrl} alt="Uploaded issue" />}</div><div className="detail-meta"><span><small>Location</small><strong>{venueName(selected.venueId)}</strong></span><span><small>Department</small><strong>{getDepartmentName(selected.departmentId)}</strong></span><span><small>Reported by</small><strong>{personName(selected.raisedBy)}</strong></span><span><small>Reported</small><strong>{new Date(selected.createdAt).toLocaleString()}</strong></span></div>
+    {selected && <Modal title="Complaint details" onClose={() => setSelected(null)} wide><div className="complaint-detail-head"><div><Badge status={selected.priority}>{selected.priority}</Badge><Badge status={selected.status}>{selected.status.replace("_", " ")}</Badge><h3>{selected.category}</h3><p>{selected.description}</p></div>{selected.photoDataUrl && <img className="complaint-photo" src={selected.photoDataUrl} alt="Uploaded issue" />}</div>{selected.completionPhoto && <div className="field"><span>Maintenance completion evidence</span><img className="complaint-photo" src={selected.completionPhoto} alt="Evidence of completed maintenance work" /></div>}<div className="detail-meta"><span><small>Location</small><strong>{venueName(selected.venueId)}</strong></span><span><small>Department</small><strong>{getDepartmentName(selected.departmentId)}</strong></span><span><small>Reported by</small><strong>{personName(selected.raisedBy)}</strong></span><span><small>Reported</small><strong>{new Date(selected.createdAt).toLocaleString()}</strong></span></div>
       <div className="section-title"><h3>Progress timeline</h3></div><Timeline items={selected.timeline || []} />
       {canManageComplaint && selected.status !== "resolved" && <div className="task-controls"><Select label="Assign department" value={assignDepartment} onChange={(e) => setAssignDepartment(e.target.value)}>{getAll("departments").map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</Select><Select label="Assign maintenance staff" value={assignId} onChange={(e) => setAssignId(e.target.value)}><option value="">Unassigned</option>{maintenance.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</Select><Select label="Priority" value={selected.priority} onChange={(e) => change(selected, { priority: e.target.value })}>{["low", "medium", "high", "critical"].map((x) => <option key={x}>{x}</option>)}</Select><Button onClick={() => change(selected, { assignedTo: assignId || null, departmentId: assignDepartment, status: assignId ? "assigned" : selected.status })}>Save assignment</Button></div>}
-      {maintenanceRole && selected.status !== "resolved" && <div className="task-controls"><TextArea label="Resolution note" placeholder="What changed? Add details for the requester." id="resolution-note" /><Button variant="ghost" onClick={() => change(selected, { status: "in_progress", note: "Work started by maintenance." })}>Mark in progress</Button><Button onClick={() => { const note = document.getElementById("resolution-note").value; if (!note.trim()) { toast("Add a short resolution note.", "error"); return; } change(selected, { status: "resolved", resolutionNote: note }); setSelected(null); }}>Resolve task</Button></div>}
+      {maintenanceRole && selected.status !== "resolved" && <div className="task-controls"><TextArea label="Resolution note" placeholder="What changed? Add details for the requester." id="resolution-note" /><label className="field"><span>Completion evidence photo</span><input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 2 * 1024 * 1024) { toast("Evidence photo must be smaller than 2 MB.", "error"); event.target.value = ""; return; } const reader = new FileReader(); reader.onload = () => setCompletionEvidence(reader.result); reader.readAsDataURL(file); }} /></label>{completionEvidence && <img className="photo-preview" src={completionEvidence} alt="Selected completion evidence" />}<Button variant="ghost" onClick={() => change(selected, { status: "in_progress", note: "Work started by maintenance." })}>Mark in progress</Button><Button onClick={() => { const note = document.getElementById("resolution-note").value; if (!note.trim()) { toast("Add a short resolution note.", "error"); return; } if (!completionEvidence) { toast("Upload a completion evidence photo.", "error"); return; } change(selected, { status: "resolved", resolutionNote: note, completionPhoto: completionEvidence }); setSelected(null); }}>Resolve task</Button></div>}
       {isAdmin(user.role) && selected.status !== "resolved" && <Button className="top-gap" onClick={() => change(selected, { status: selected.status === "open" ? "assigned" : "in_progress", assignedTo: selected.assignedTo || maintenance[0]?.id })}>Advance status</Button>}
     </Modal>}
     {open && <Modal title="Raise a campus complaint" onClose={() => setOpen(false)}><form onSubmit={submit}><div className="form-grid"><Select label="Category" name="category" required><option value="">Select category</option>{["Electrical", "Plumbing", "IT/Network", "Furniture", "Cleaning", "Other"].map((x) => <option key={x}>{x}</option>)}</Select><Select label="Priority" name="priority" defaultValue="medium"><option>low</option><option>medium</option><option>high</option><option>critical</option></Select><Select label="Venue (optional)" name="venueId"><option value="">Campus-wide / no specific venue</option>{getAll("venues").map((x) => <option key={x.id} value={x.id}>{x.name} · {x.roomNo}</option>)}</Select><TextArea className="span-2" label="Describe the issue" name="description" placeholder="Tell us what happened and where..." required /><div className="span-2 field"><span>Photo (optional)</span><input type="file" accept="image/*" onChange={(e) => { const file = e.target.files?.[0]; if (!file) return; if (file.size > 2 * 1024 * 1024) { toast("Photo must be smaller than 2 MB.", "error"); e.target.value = ""; return; } const reader = new FileReader(); reader.onload = () => setPhoto(reader.result); reader.readAsDataURL(file); }} />{photo && <img className="photo-preview" src={photo} alt="Complaint preview" />}</div></div><div className="form-actions"><Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button type="submit">Submit complaint</Button></div></form></Modal>}
@@ -353,10 +406,38 @@ function RotatingPassQr({ pass }) {
 export function GatePassScreen({ user, toast, refresh }) {
   const [searchParams] = useSearchParams();
   const [open, setOpen] = React.useState(false), [approval, setApproval] = React.useState(null), [remarks, setRemarks] = React.useState("");
+  const [gateLocation, setGateLocation] = React.useState(null);
+  const settings = getAll("settings")[0] || { campusLat: 12.9716, campusLng: 77.5946, geofenceRadiusM: 650 };
   const [prefillEvent, setPrefillEvent] = React.useState(searchParams.get("event") || "");
-  const passes = getAll("gatePasses").filter((x) => user.role === "Student" ? x.studentId === user.id : true).sort((a, b) => b.id.localeCompare(a.id));
-  const onDutyEvents = getAll("events").filter((x) => x.status === "approved" && x.date >= today());
+  const passes = getAll("gatePasses").filter((x) => {
+    if (["Student", "Faculty/Staff"].includes(user.role)) return x.studentId === user.id;
+    if (user.role === "HOD") return users().find((person) => person.id === x.studentId)?.departmentId === user.departmentId;
+    if (user.role === "Security Personnel") return ["approved", "out", "completed"].includes(x.status);
+    return true;
+  }).sort((a, b) => b.id.localeCompare(a.id));
+  const onDutyEvents = getAll("events").filter((x) => x.status === "approved" && x.date >= today() &&
+    (user.role !== "Student" || getAll("registrations").some((registration) => registration.eventId === x.id && registration.studentId === user.id)));
   const canApprove = canApprovePass(user.role);
+  const geofenceDistance = gateLocation
+    ? haversine(settings.campusLat, settings.campusLng, gateLocation.lat, gateLocation.lng)
+    : null;
+  const isInsideCampus = geofenceDistance !== null && geofenceDistance <= settings.geofenceRadiusM;
+  function readStudentLocation() {
+    if (!navigator.geolocation) { toast("Location is not supported by this browser.", "error"); return; }
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => setGateLocation({ lat: coords.latitude, lng: coords.longitude, simulated: false }),
+      (error) => toast(error.message || "Location permission was denied.", "error"),
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  }
+  function simulateStudentLocation(inside) {
+    const latitudeOffset = settings.geofenceRadiusM * (inside ? 0.35 : 1.35) / 111320;
+    setGateLocation({
+      lat: settings.campusLat + latitudeOffset,
+      lng: settings.campusLng,
+      simulated: true
+    });
+  }
   React.useEffect(() => {
     const eventId = searchParams.get("event");
     if (eventId && user.role === "Student") { setPrefillEvent(eventId); setOpen(true); }
@@ -370,9 +451,14 @@ export function GatePassScreen({ user, toast, refresh }) {
     try { decidePass(approval.id, decision, remarks, user); toast(`Gate pass ${decision === "approve" ? "approved" : "rejected"}.`); setApproval(null); refresh(); }
     catch (err) { toast(err.message, "error"); }
   }
-  const pending = passes.filter((x) => x.status === "pending" && (!["HOD", "Faculty/Staff"].includes(user.role) || users().find((u) => u.id === x.studentId)?.departmentId === user.departmentId));
-  return <><PageHeading eyebrow="CAMPUS MOVEMENT" title={user.role === "Student" ? "My gate passes" : "Gate pass management"} description={user.role === "Student" ? "Request permission to leave campus and keep your pass close at the gate." : "Review student requests and keep campus movement accountable."} actions={user.role === "Student" && <Button onClick={() => { setPrefillEvent(searchParams.get("event") || ""); setOpen(true); }}><Plus size={15} /> Request a pass</Button>} />
-    {canApprove && <div className="stat-grid"><StatCard label="Awaiting review" value={pending.length} icon={ClipboardCheck} tone="orange" /><StatCard label="Currently outside" value={getAll("gatePasses").filter((x) => x.status === "out").length} icon={Shield} tone="blue" /><StatCard label="Approved today" value={getAll("gatePasses").filter((x) => x.status === "approved").length} icon={Check} tone="teal" /></div>}
+  const pending = passes.filter((x) => x.status === "pending" && (user.role === "Super Admin" || user.role === "HOD" && users().find((u) => u.id === x.studentId)?.departmentId === user.departmentId));
+  const canRequest = ["Student", "Faculty/Staff"].includes(user.role);
+  return <><PageHeading eyebrow="CAMPUS MOVEMENT" title={canRequest ? "My gate passes" : user.role === "Security Personnel" ? "Approved passes & movement" : "Gate pass management"} description={canRequest ? "Request permission and track your own pass status." : user.role === "Security Personnel" ? "Verify approved passes and record campus movements." : "Monitor campus pass applications and review eligible requests."} actions={canRequest && <Button onClick={() => { setPrefillEvent(searchParams.get("event") || ""); setOpen(true); }}><Plus size={15} /> Request a pass</Button>} />
+    {user.role === "Student" && <Card className="section-card"><div className="section-title"><div><h2>Campus location check</h2><p>Compare your device location with the configured campus geofence ({settings.geofenceRadiusM} m).</p></div><Button variant="secondary" onClick={readStudentLocation}><MapPin size={14} /> Use my location</Button></div>
+      <div className="toolbar"><Button variant="ghost" onClick={() => simulateStudentLocation(true)}>Simulate inside</Button><Button variant="ghost" onClick={() => simulateStudentLocation(false)}>Simulate outside</Button></div>
+      {gateLocation ? <div><Badge status={isInsideCampus ? "approved" : "rejected"}>{isInsideCampus ? "Inside campus" : "Outside campus"} · {Math.round(geofenceDistance)} m away{gateLocation.simulated ? " · simulated" : ""}</Badge><div className="muted small top-gap">{gateLocation.simulated ? "Demo location only. This does not change or validate pass approvals." : "Location is checked on this device and is not authoritative gate verification."}</div><div className="map-wrap"><MapContainer center={[settings.campusLat, settings.campusLng]} zoom={14} scrollWheelZoom={false}><TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" /><Circle center={[settings.campusLat, settings.campusLng]} radius={settings.geofenceRadiusM} pathOptions={{ color: "#6c5ce7", fillColor: "#6c5ce7", fillOpacity: .1 }} /><Marker position={[settings.campusLat, settings.campusLng]} icon={mapIcon} /><Marker position={[gateLocation.lat, gateLocation.lng]} icon={mapIcon} /></MapContainer></div></div> : <p className="muted small">Allow browser location access or use a demo simulation to check inside/outside status.</p>}
+    </Card>}
+    {canApprove && <div className="stat-grid"><StatCard label="Awaiting review" value={pending.length} icon={ClipboardCheck} tone="orange" /><StatCard label="Currently outside" value={passes.filter((x) => x.status === "out").length} icon={Shield} tone="blue" /><StatCard label="Approved today" value={passes.filter((x) => x.status === "approved").length} icon={Check} tone="teal" /></div>}
     {canApprove && <Card className="section-card"><div className="section-title"><div><h2>Requests awaiting review</h2><p>Confirm student details and recent gate-pass history before deciding.</p></div></div><DataTable rows={pending} columns={[
       { key: "studentId", label: "Student", render: (x) => { const s = users().find((u) => u.id === x.studentId); return <div><strong>{s?.name}</strong><small className="muted" style={{ display: "block" }}>{s?.registerNo} · {getDepartmentName(s?.departmentId)}</small></div>; } },
       { key: "reason", label: "Reason", render: (x) => <div>{x.reason}{x.isOnDuty && <Badge>On duty</Badge>}<small className="muted" style={{ display: "block" }}>Out {x.outTime} · Return by {x.expectedReturn}</small></div> },
@@ -387,7 +473,7 @@ export function GatePassScreen({ user, toast, refresh }) {
       </Card>;
     })}{!passes.length && <Card className="section-card"><div className="empty-state">You have no passes yet. Request one when you need to leave campus.</div></Card>}</div>
     {approval && <Modal title="Review gate pass request" onClose={() => setApproval(null)}><div className="review-summary"><strong>{personName(approval.studentId)}</strong><p>{users().find((x) => x.id === approval.studentId)?.registerNo} · {getDepartmentName(users().find((x) => x.id === approval.studentId)?.departmentId)}</p><small>{approval.reason} · Out {approval.outTime}, expected back {approval.expectedReturn}</small><p>Previous passes: {getAll("gatePasses").filter((x) => x.studentId === approval.studentId && x.id !== approval.id).map((x) => `${x.reason} (${x.status})`).join(" · ") || "No previous passes"}</p></div><TextArea label="Remarks" value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Optional note for the student" /><div className="form-actions"><Button variant="danger" onClick={() => decide("reject")}><X size={14} /> Reject</Button><Button onClick={() => decide("approve")}><Check size={14} /> Approve</Button></div></Modal>}
-    {open && <Modal title="Request a gate pass" onClose={() => setOpen(false)}><p className="muted small">Your department HOD or faculty approver will be notified.</p><form onSubmit={submit}><div className="form-grid"><TextArea className="span-2" label="Reason for leaving" name="reason" placeholder="Where are you going and why?" required /><Input label="Departure time" name="outTime" type="time" required /><Input label="Expected return" name="expectedReturn" type="time" required />
+    {open && <Modal title="Request a gate pass" onClose={() => setOpen(false)}><p className="muted small">Your department HOD will be notified for review.</p><form onSubmit={submit}><div className="form-grid"><TextArea className="span-2" label="Reason for leaving" name="reason" placeholder="Where are you going and why?" required /><Input label="Departure time" name="outTime" type="time" required /><Input label="Expected return" name="expectedReturn" type="time" required />
       <label className="check-row span-2"><input type="checkbox" name="isOnDuty" defaultChecked={Boolean(prefillEvent)} /> This is an On-Duty pass for a campus event</label>
       <Select className="span-2" label="Linked event (optional)" name="eventId" defaultValue={prefillEvent}><option value="">No linked event</option>{onDutyEvents.map((e) => <option value={e.id} key={e.id}>{e.title} · {showDate(e.date)}</option>)}</Select></div><div className="form-actions"><Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button type="submit">Send for approval</Button></div></form></Modal>}
   </>;
@@ -419,14 +505,14 @@ function InlineQrScanner({ onScan }) {
 const mapIcon = L.divIcon({ className: "campus-map-pin", html: "<span></span>", iconSize: [18, 18], iconAnchor: [9, 9] });
 export function SecurityScreen({ user, toast, refresh }) {
   const [token, setToken] = React.useState(""), [result, setResult] = React.useState(null), [scanState, setScanState] = React.useState("idle");
-  const [scannerError, setScannerError] = React.useState(""), [location, setLocation] = React.useState(null), [customLat, setCustomLat] = React.useState("12.9716"), [customLng, setCustomLng] = React.useState("77.5946");
-  const [cameraOn, setCameraOn] = React.useState(false), scanner = React.useRef(null), [subjectStudent, setSubjectStudent] = React.useState("");
+  const [scannerError, setScannerError] = React.useState(""), [location, setLocation] = React.useState(null);
+  const [cameraOn, setCameraOn] = React.useState(false), scanner = React.useRef(null);
   const [historySearch, setHistorySearch] = React.useState(""), [historyFrom, setHistoryFrom] = React.useState(""), [historyTo, setHistoryTo] = React.useState("");
   const settings = getAll("settings")[0] || { campusLat: 12.9716, campusLng: 77.5946, geofenceRadiusM: 650 };
   const dist = location ? haversine(settings.campusLat, settings.campusLng, location.lat, location.lng) : 0;
   const inside = location ? dist <= settings.geofenceRadiusM : null;
   const outside = getAll("gatePasses").filter((x) => x.status === "out");
-  const movements = getAll("gatePasses").filter((x) => (x.actualExit || x.actualReturn) &&
+  const movements = getAll("gatePasses").filter((x) => ["out", "completed"].includes(x.status) && (x.actualExit || x.actualReturn) &&
     [x.actualExit, x.actualReturn].filter(Boolean).some((time) => (!historyFrom || time.slice(0, 10) >= historyFrom) && (!historyTo || time.slice(0, 10) <= historyTo)) &&
     `${personName(x.studentId)} ${x.reason} ${users().find((u) => u.id === x.studentId)?.registerNo || ""}`.toLowerCase().includes(historySearch.toLowerCase()))
     .sort((a, b) => (b.actualExit || b.actualReturn).localeCompare(a.actualExit || a.actualReturn));
@@ -445,16 +531,16 @@ export function SecurityScreen({ user, toast, refresh }) {
   // handleScan is intentionally accessed through the current render; scanner is recreated only on explicit start.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cameraOn]);
-  function applyLocation(coords, simulate = false) {
-    setLocation(coords); setCustomLat(String(coords.lat)); setCustomLng(String(coords.lng));
+  function applyLocation(coords) {
+    setLocation(coords);
     const isInside = haversine(settings.campusLat, settings.campusLng, coords.lat, coords.lng) <= settings.geofenceRadiusM;
-    const observedStudent = result?.student || users().find((x) => x.id === subjectStudent);
+    const observedStudent = result?.student;
     const activePass = observedStudent && getAll("gatePasses").some((x) => x.studentId === observedStudent.id && ["approved", "out"].includes(x.status));
     if (!isInside && observedStudent && !activePass) {
       [...users().filter((x) => x.role === "Security Personnel" || x.role === "HOD" && x.departmentId === observedStudent.departmentId)].forEach((x) => notify(x.id, `${observedStudent.name} is outside the campus geofence without an active pass.`, "/security"));
       audit(user.id, "Geofence alert", `${observedStudent.name} outside campus without active pass`);
       toast("Security and the student's HOD have been notified.", "error");
-    } else if (simulate) toast(isInside ? "Simulated inside campus." : "Simulated outside campus.", "success");
+    }
   }
   function getLocation() {
     if (!navigator.geolocation) { toast("Location is not supported by this browser.", "error"); return; }
@@ -474,7 +560,7 @@ export function SecurityScreen({ user, toast, refresh }) {
       {result && <div className={`scan-result ${result.valid ? "valid" : "invalid"}`}><div className="scan-result-icon">{result.valid ? <CheckCircle2 size={26} /> : <X size={26} />}</div><div><strong>{result.valid ? `VALID · ${result.action === "exit" ? "EXIT RECORDED" : "RETURN RECORDED"}` : "INVALID / EXPIRED"}</strong><p>{result.valid ? `${result.student?.name} · ${result.student?.registerNo} · ${getDepartmentName(result.student?.departmentId)}` : result.reason}</p></div></div>}
     </Card>
     <Card className="section-card"><div className="section-title"><div><h2>Location & geofence</h2><p>Campus radius: {settings.geofenceRadiusM} m</p></div><Button variant="secondary" onClick={getLocation}><MapPin size={14} /> Use my location</Button></div>
-      <div className="location-sim"><strong>Simulate location</strong><Select label="Student under observation" value={subjectStudent} onChange={(e) => setSubjectStudent(e.target.value)}><option value="">No student selected</option>{users().filter((x) => x.role === "Student").map((x) => <option key={x.id} value={x.id}>{x.name} · {x.registerNo}</option>)}</Select><Button className="button-small" variant="ghost" onClick={() => applyLocation({ lat: settings.campusLat + .0005, lng: settings.campusLng }, true)}>Inside campus</Button><Button className="button-small" variant="ghost" onClick={() => applyLocation({ lat: settings.campusLat + .025, lng: settings.campusLng + .02 }, true)}>Outside</Button><Input aria-label="Latitude" type="number" step="any" value={customLat} onChange={(e) => setCustomLat(e.target.value)} /><Input aria-label="Longitude" type="number" step="any" value={customLng} onChange={(e) => setCustomLng(e.target.value)} /><Button className="button-small" onClick={() => applyLocation({ lat: Number(customLat), lng: Number(customLng) }, true)}>Apply custom</Button></div>
+      <p className="muted small">Location is read from this device only after you grant browser permission. A location alert is evaluated against the most recently scanned pass holder.</p>
       {inside !== null && <Badge status={inside ? "approved" : "rejected"}>{inside ? "Inside campus" : "Outside campus"} · {Math.round(dist)} m away</Badge>}
       <div className="map-wrap"><MapContainer center={[settings.campusLat, settings.campusLng]} zoom={14} scrollWheelZoom={false}><TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" /><Circle center={[settings.campusLat, settings.campusLng]} radius={settings.geofenceRadiusM} pathOptions={{ color: "#6c5ce7", fillColor: "#6c5ce7", fillOpacity: .1 }} /><Marker position={[settings.campusLat, settings.campusLng]} icon={mapIcon} />{location && <Marker position={[location.lat, location.lng]} icon={mapIcon} />}</MapContainer></div>
     </Card></div>
@@ -498,7 +584,7 @@ export function SecurityScreen({ user, toast, refresh }) {
 }
 
 export function EventsScreen({ user, toast, refresh }) {
-  const [tab, setTab] = React.useState(user.role === "Student" ? "Discover" : "Events");
+  const [tab, setTab] = React.useState(user.role === "Student" ? "Discover" : ["Faculty/Staff", "Event Coordinator"].includes(user.role) ? "My events" : "Events");
   const [createOpen, setCreateOpen] = React.useState(false), [registerEvent, setRegisterEvent] = React.useState(null), [teamMembers, setTeamMembers] = React.useState("");
   const [approval, setApproval] = React.useState(null), [remarks, setRemarks] = React.useState("");
   const [participantsEvent, setParticipantsEvent] = React.useState(null), [participantsSearch, setParticipantsSearch] = React.useState(""), [scanToken, setScanToken] = React.useState("");
@@ -518,10 +604,14 @@ export function EventsScreen({ user, toast, refresh }) {
   const registeredIds = getAll("registrations").filter((x) => x.studentId === user.id).map((x) => x.eventId);
   const eventList = getAll("events").filter((x) => {
     if (tab === "Pending approvals") return (user.role === "HOD" && x.status === "pending_hod" && x.departmentId === user.departmentId) ||
-      (["Campus Administrator", "Super Admin"].includes(user.role) && x.status === "pending_admin") || (user.role === "Super Admin" && x.status.startsWith("pending"));
+      (user.role === "Campus Administrator" && (x.status === "pending_admin" || getAll("escalations").some((e) => e.recordId === x.id && e.recordType === "Event proposal" && e.status === "open"))) ||
+      (user.role === "Super Admin" && x.status.startsWith("pending"));
     if (isStudent) return (x.status === "approved" || registeredIds.includes(x.id));
+    if (user.role === "HOD") return x.departmentId === user.departmentId;
     if (tab === "My events") return x.coordinatorId === user.id;
-    if (tab === "Schedule") return x.status === "approved" && x.date >= today();
+    if (tab === "Schedule") return x.status === "approved" && x.date >= today() &&
+      (!["Faculty/Staff", "Event Coordinator"].includes(user.role) || x.coordinatorId === user.id);
+    if (["Faculty/Staff", "Event Coordinator"].includes(user.role)) return x.coordinatorId === user.id;
     return true;
   }).sort((a, b) => a.date.localeCompare(b.date));
   function submitEvent(e) {
@@ -561,10 +651,11 @@ export function EventsScreen({ user, toast, refresh }) {
     } catch (err) { toast(err.message, "error"); }
   }
   const canCreate = [...["Super Admin", "Campus Administrator", "Event Coordinator", "Faculty/Staff"]].includes(user.role);
-  const canTakeAttendance = isAdmin(user.role) || ["Event Coordinator", "Faculty/Staff"].includes(user.role);
-  const canApproveEvent = (e) => (user.role === "HOD" && e.status === "pending_hod" && e.departmentId === user.departmentId) || (["Campus Administrator", "Super Admin"].includes(user.role) && e.status === "pending_admin") || (user.role === "Super Admin" && e.status.startsWith("pending"));
+  const canTakeAttendance = ["Super Admin", "Event Coordinator", "Faculty/Staff"].includes(user.role);
+  const canViewParticipants = ["Super Admin", "Campus Administrator", "HOD"].includes(user.role) || ["Event Coordinator", "Faculty/Staff"].includes(user.role);
+  const canApproveEvent = (e) => (user.role === "HOD" && e.status === "pending_hod" && e.departmentId === user.departmentId) || (user.role === "Campus Administrator" && (e.status === "pending_admin" || getAll("escalations").some((item) => item.recordId === e.id && item.recordType === "Event proposal" && item.status === "open"))) || (user.role === "Super Admin" && e.status.startsWith("pending"));
   const myRegistration = (eventId) => getAll("registrations").find((x) => x.eventId === eventId && x.studentId === user.id);
-  return <><PageHeading eyebrow="CAMPUS LIFE" title={isStudent ? "Discover what's happening" : "Events & experiences"} description={isStudent ? "Find your next campus moment, meet your people and make it count." : "Bring the campus together, from event proposal to attendance and certificates."} actions={<>{canCreate && <Button onClick={() => setCreateOpen(true)}><Plus size={15} /> Create event</Button>}{!isStudent && <Button variant="secondary" onClick={() => csvDownload("events.csv", [["Title", "Date", "Time", "Venue", "Status", "Participants"], ...getAll("events").map((x) => [x.title, x.date, `${x.startTime}-${x.endTime}`, venueName(x.venueId), x.status, getAll("registrations").filter((r) => r.eventId === x.id).length])])}><Download size={15} /> Export</Button>}</>} />
+  return <>  <PageHeading eyebrow="CAMPUS LIFE" title={isStudent ? "Discover what's happening" : "Events & experiences"} description={isStudent ? "Find your next campus moment, meet your people and make it count." : "Bring the campus together, from event proposal to attendance and certificates."} actions={<>{canCreate && <Button onClick={() => setCreateOpen(true)}><Plus size={15} /> Create event</Button>}{!isStudent && <Button variant="secondary" onClick={() => csvDownload("events.csv", [["Title", "Date", "Time", "Venue", "Status", "Participants"], ...eventList.map((x) => [x.title, x.date, `${x.startTime}-${x.endTime}`, venueName(x.venueId), x.status, getAll("registrations").filter((r) => r.eventId === x.id).length])])}><Download size={15} /> Export</Button>}</>} />
     {celebrate && <div className="confetti-overlay" aria-hidden="true">{Array.from({ length: 34 }, (_, i) => <i key={i} style={{ "--i": i }} />)}</div>}
     <div className="toolbar"><div className="switch-tabs">{[...(isStudent ? ["Discover"] : ["Events"]), ...(canCreate && !isStudent ? ["My events"] : []), ...(isApprover(user.role) ? ["Pending approvals"] : []), "Schedule", ...(canTakeAttendance ? ["Attendance"] : [])].map((x) => <button key={x} className={tab === x ? "active" : ""} onClick={() => setTab(x)}>{x}</button>)}</div></div>
     {tab === "Attendance" && canTakeAttendance && <Card className="section-card"><div className="section-title"><div><h2>Attendance desk</h2><p>Scan or paste a registration QR token to check in a participant.</p></div></div><div className="scan-token"><Input label="Registration token" value={scanToken} onChange={(e) => setScanToken(e.target.value)} placeholder="REG-..." /><Button onClick={() => scanAttendance()}><Check size={14} /> Check in</Button></div><InlineQrScanner onScan={(value) => scanAttendance(value)} /></Card>}
@@ -581,7 +672,7 @@ export function EventsScreen({ user, toast, refresh }) {
             {reg?.attended && item.status === "completed" && !reg.rating && <Button className="button-small" variant="ghost" onClick={() => setFeedbackReg(reg)}><Star size={13} /> Feedback</Button>}
             {reg && item.status === "approved" && <Link className="button button-ghost button-small" to={`/gate-passes?event=${item.id}`}>Request On-Duty pass</Link>}
             {canApproveEvent(item) && <Button className="button-small" variant="ghost" onClick={() => { setApproval(item); setRemarks(""); }}>Review</Button>}
-            {canCreate && item.coordinatorId === user.id && <Button className="button-small" variant="secondary" onClick={() => setParticipantsEvent(item)}>Participants · {regs.length}</Button>}
+            {canViewParticipants && (["Super Admin", "Campus Administrator"].includes(user.role) || user.role === "HOD" && item.departmentId === user.departmentId || item.coordinatorId === user.id) && <Button className="button-small" variant="secondary" onClick={() => setParticipantsEvent(item)}>Participants · {regs.length}</Button>}
             {canCreate && item.coordinatorId === user.id && item.status === "approved" && item.date <= today() && <Button className="button-small" variant="secondary" onClick={() => completeEvent(item)}>Mark complete</Button>}
           </div>
         </div></Card>;
@@ -589,29 +680,34 @@ export function EventsScreen({ user, toast, refresh }) {
     {createOpen && <Modal title="Create a campus event" onClose={() => setCreateOpen(false)} wide><p className="muted small">Events go to your HOD, then Campus Administration. Venue availability is checked before submission and final approval.</p><form onSubmit={submitEvent}><div className="form-grid"><Input label="Event title" name="title" placeholder="A memorable event name" required /><Select label="Venue" name="venueId" required>{getAll("venues").map((x) => <option value={x.id} key={x.id}>{x.name} · {x.capacity} seats</option>)}</Select><Input label="Date" name="date" type="date" min={today()} defaultValue={today()} required /><Input label="Maximum participants" name="maxParticipants" type="number" min="1" defaultValue="80" required /><Input label="Start time" name="startTime" type="time" required /><Input label="End time" name="endTime" type="time" required /><TextArea className="span-2" label="Description" name="description" placeholder="What will participants experience?" required /><label className="check-row"><input type="checkbox" name="allowTeams" /> Allow teams</label><Input label="Team size (including you)" name="teamSize" type="number" min="1" defaultValue="1" /></div><div className="form-actions"><Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit">Submit for approval</Button></div></form></Modal>}
     {approval && <Modal title="Review event" onClose={() => setApproval(null)}><div className="review-summary"><strong>{approval.title}</strong><p>{showDate(approval.date)} · {approval.startTime}–{approval.endTime}</p><small>{venueName(approval.venueId)} · {approval.maxParticipants} max participants · {personName(approval.coordinatorId)}</small><p>{approval.description}</p></div><Stepper steps={["HOD review", "Campus admin", "Approved"]} current={approval.status === "pending_hod" ? 0 : approval.status === "pending_admin" ? 1 : 2} /><TextArea label="Remarks" value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Optional note for coordinator" /><div className="form-actions"><Button variant="danger" onClick={() => decide("reject")}><X size={14} /> Reject</Button><Button onClick={() => decide("approve")}><Check size={14} /> Approve</Button></div></Modal>}
     {registerEvent && <Modal title={`Register · ${registerEvent.title}`} onClose={() => setRegisterEvent(null)}><div className="review-summary"><p>{showDate(registerEvent.date)} · {registerEvent.startTime} · {venueName(registerEvent.venueId)}</p><small>{registerEvent.maxParticipants - getAll("registrations").filter((x) => x.eventId === registerEvent.id).length} seats remaining</small></div><form onSubmit={register}><div className="form-grid">{registerEvent.allowTeams && <><Input className="span-2" label="Team name" name="teamName" placeholder="e.g. Orbit Makers" /><TextArea className="span-2" label="Teammate register numbers (comma separated)" value={teamMembers} onChange={(e) => setTeamMembers(e.target.value)} placeholder="CSE2024002, CSE2024003" /></>}</div><div className="form-actions"><Button type="button" variant="secondary" onClick={() => setRegisterEvent(null)}>Cancel</Button><Button type="submit">Confirm registration</Button></div></form></Modal>}
-    {participantsEvent && <Modal title={`Participants · ${participantsEvent.title}`} onClose={() => setParticipantsEvent(null)} wide><div className="participants-summary"><strong>{getAll("registrations").filter((x) => x.eventId === participantsEvent.id && x.attended).length} / {getAll("registrations").filter((x) => x.eventId === participantsEvent.id).length} checked in</strong><SearchBox value={participantsSearch} onChange={setParticipantsSearch} placeholder="Search participant or team..." /><Button variant="secondary" onClick={() => csvDownload(`${participantsEvent.title.toLowerCase().replaceAll(" ", "-")}-participants.csv`, [["Student", "Register no.", "Team", "Attended", "Token"], ...getAll("registrations").filter((x) => x.eventId === participantsEvent.id).map((x) => [personName(x.studentId), users().find((u) => u.id === x.studentId)?.registerNo, x.teamName || "Individual", x.attended, x.token])])}><Download size={14} /> Export list</Button></div><div className="scan-token"><Input label="Registration token" value={scanToken} onChange={(e) => setScanToken(e.target.value)} placeholder="Paste registration QR token to check in" /><Button onClick={() => scanAttendance()}><Check size={14} /> Check in</Button></div><InlineQrScanner onScan={(value) => scanAttendance(value)} /><DataTable rows={getAll("registrations").filter((x) => x.eventId === participantsEvent.id && `${personName(x.studentId)} ${x.teamName}`.toLowerCase().includes(participantsSearch.toLowerCase()))} columns={[
+    {participantsEvent && <Modal title={`Participants · ${participantsEvent.title}`} onClose={() => setParticipantsEvent(null)} wide><div className="participants-summary"><strong>{getAll("registrations").filter((x) => x.eventId === participantsEvent.id && x.attended).length} / {getAll("registrations").filter((x) => x.eventId === participantsEvent.id).length} checked in</strong><SearchBox value={participantsSearch} onChange={setParticipantsSearch} placeholder="Search participant or team..." /><Button variant="secondary" onClick={() => csvDownload(`${participantsEvent.title.toLowerCase().replaceAll(" ", "-")}-participants.csv`, [["Student", "Register no.", "Team", "Attended", "Token"], ...getAll("registrations").filter((x) => x.eventId === participantsEvent.id).map((x) => [personName(x.studentId), users().find((u) => u.id === x.studentId)?.registerNo, x.teamName || "Individual", x.attended, x.token])])}><Download size={14} /> Export list</Button></div>{(user.role === "Super Admin" || ["Event Coordinator", "Faculty/Staff"].includes(user.role) && participantsEvent.coordinatorId === user.id) && <><div className="scan-token"><Input label="Registration token" value={scanToken} onChange={(e) => setScanToken(e.target.value)} placeholder="Paste registration QR token to check in" /><Button onClick={() => scanAttendance()}><Check size={14} /> Check in</Button></div><InlineQrScanner onScan={(value) => scanAttendance(value)} /></>}<DataTable rows={getAll("registrations").filter((x) => x.eventId === participantsEvent.id && `${personName(x.studentId)} ${x.teamName}`.toLowerCase().includes(participantsSearch.toLowerCase()))} columns={[
       { key: "studentId", label: "Participant", render: (x) => <div><strong>{personName(x.studentId)}</strong><small className="muted" style={{ display: "block" }}>{users().find((u) => u.id === x.studentId)?.registerNo}</small></div> },
       { key: "teamName", label: "Team", render: (x) => x.teamName || "Individual" },
       { key: "attended", label: "Attendance", render: (x) => <Badge status={x.attended ? "completed" : "pending"}>{x.attended ? "Checked in" : "Not checked in"}</Badge> },
       { key: "token", label: "Registration token", render: (x) => <code className="token-code">{x.token}</code> }
     ]} empty="No participants have registered." /></Modal>}
     {registrationQr && <Modal title={`Your event QR · ${registrationQr.event.title}`} onClose={() => setRegistrationQr(null)}><div className="registration-qr"><QRCodeSVG value={registrationQr.registration.token} size={210} level="M" /><strong>{personName(registrationQr.registration.studentId)}</strong><span>{registrationQr.registration.teamName || "Individual registration"}</span><code>{registrationQr.registration.token}</code><small>Show this code to the event coordinator when you arrive.</small></div></Modal>}
-    {certificate && <Modal title="Certificate of participation" onClose={() => setCertificate(null)} wide><div className="certificate" id="print-certificate"><span className="eyebrow">CAMPUSSPHERE · CERTIFICATE OF PARTICIPATION</span><h1>Certificate</h1><p>This is proudly presented to</p><strong className="cert-student">{personName(certificate.registration.studentId)}</strong><p>for participating in <strong>{certificate.event.title}</strong></p><p>{showDate(certificate.event.date)} · CampusSphere Institute</p><div className="certificate-signatures"><span>_________________<small>Event coordinator</small></span><b>✦<small>Official seal</small></b><span>_________________<small>Campus administrator</small></span></div><small>Certificate ID · CSP-{certificate.event.id.toUpperCase()}-{certificate.registration.id.toUpperCase()}</small></div><div className="form-actions"><Button onClick={() => { document.body.classList.add("print-certificate"); window.addEventListener("afterprint", () => document.body.classList.remove("print-certificate"), { once: true }); window.print(); }}><Printer size={15} /> Print / Save as PDF</Button></div></Modal>}
+    {certificate && <Modal title="Certificate of participation" onClose={() => setCertificate(null)} wide><div className="certificate" id="print-certificate"><span className="eyebrow">CAMPUSSPHERE · CERTIFICATE OF PARTICIPATION</span><h1>Certificate</h1><p>This is proudly presented to</p><strong className="cert-student">{personName(certificate.registration.studentId)}</strong><p>for participating in <strong>{certificate.event.title}</strong></p><p>{showDate(certificate.event.date)} · {projectInfo.collegeName}</p><div className="certificate-signatures"><span>_________________<small>Event coordinator</small></span><b>✦<small>Official seal</small></b><span>_________________<small>Campus administrator</small></span></div><small>Certificate ID · CSP-{certificate.event.id.toUpperCase()}-{certificate.registration.id.toUpperCase()}</small></div><div className="form-actions"><Button onClick={() => { document.body.classList.add("print-certificate"); window.addEventListener("afterprint", () => document.body.classList.remove("print-certificate"), { once: true }); window.print(); }}><Printer size={15} /> Print / Save as PDF</Button></div></Modal>}
     {feedbackReg && <Modal title="Share event feedback" onClose={() => setFeedbackReg(null)}><form onSubmit={saveRating}><Select label="Your rating" name="rating" defaultValue="5"><option value="5">★★★★★ · Loved it</option><option value="4">★★★★☆ · Great</option><option value="3">★★★☆☆ · Good</option><option value="2">★★☆☆☆ · Could improve</option><option value="1">★☆☆☆☆ · Not for me</option></Select><TextArea label="What stood out?" name="feedback" placeholder="Share a thought with the organizers..." /><div className="form-actions"><Button type="submit">Submit feedback</Button></div></form></Modal>}
   </>;
 }
 
 export function ApprovalsScreen({ user }) {
   const bookings = getAll("bookings").filter((item) =>
-    item.status === "pending_hod" && user.role === "HOD" ||
-    item.status === "pending_admin" && ["Super Admin", "Campus Administrator"].includes(user.role));
+    item.status === "pending_hod" && user.role === "HOD" &&
+      users().find((person) => person.id === item.requestedBy)?.departmentId === user.departmentId ||
+    item.status === "pending_admin" && ["Super Admin", "Campus Administrator"].includes(user.role) ||
+    user.role === "Campus Administrator" && item.status === "pending_hod" &&
+      getAll("escalations").some((escalation) => escalation.recordId === item.id && escalation.recordType === "Hall booking" && escalation.status === "open"));
   const gatePasses = getAll("gatePasses").filter((item) => item.status === "pending" &&
-    (["Super Admin", "Campus Administrator"].includes(user.role) ||
-      ["HOD", "Faculty/Staff"].includes(user.role) &&
+    (user.role === "Super Admin" ||
+      user.role === "HOD" &&
       users().find((person) => person.id === item.studentId)?.departmentId === user.departmentId));
   const events = getAll("events").filter((item) =>
     item.status === "pending_hod" && user.role === "HOD" && item.departmentId === user.departmentId ||
-    item.status === "pending_admin" && ["Super Admin", "Campus Administrator"].includes(user.role));
+    item.status === "pending_admin" && ["Super Admin", "Campus Administrator"].includes(user.role) ||
+    user.role === "Campus Administrator" && item.status === "pending_hod" &&
+      getAll("escalations").some((escalation) => escalation.recordId === item.id && escalation.recordType === "Event proposal" && escalation.status === "open"));
   const cards = [
     { title: "Hall bookings", count: bookings.length, to: "/bookings", text: "Review room requests and scheduling decisions." },
     { title: "Gate passes", count: gatePasses.length, to: "/gatepass", text: "Approve or reject student movement requests." },
@@ -675,7 +771,10 @@ export function ProfileScreen({ user, toast, refresh }) {
       const { error } = await supabase.auth.updateUser({ password: data.password });
       if (error) { toast(error.message, "error"); return; }
     }
-    update("users", user.id, { phone: data.phone, ...(data.password ? { password: data.password } : {}) });
+    update("users", user.id, {
+      phone: data.phone,
+      ...(!supabase && data.password ? { password: data.password } : {})
+    });
     toast(data.password ? "Profile and password updated." : "Profile updated.");
     refresh();
   }
@@ -740,13 +839,28 @@ export function AuditScreen({ user }) {
 }
 
 export function ReportsScreen({ user }) {
-  const late = getAll("lateRecords");
-  const complaints = getAll("complaints");
-  const passes = getAll("gatePasses");
-  const lateByDepartment = getAll("departments").map((dept) => ({ name: dept.name, value: late.filter((item) => item.departmentId === dept.id).length }));
+  const hodDepartment = (record) => record.departmentId === user.departmentId;
+  const hodPassDepartment = (record) => getAll("users").find((student) => student.id === record.studentId)?.departmentId === user.departmentId;
+  const late = getAll("lateRecords").filter((record) => user.role !== "HOD" || hodDepartment(record));
+  const complaints = getAll("complaints").filter((record) => user.role !== "HOD" || hodDepartment(record));
+  const passes = getAll("gatePasses").filter((record) => user.role !== "HOD" || hodPassDepartment(record));
+  const bookings = getAll("bookings").filter((record) => user.role !== "HOD" ||
+    getAll("users").find((person) => person.id === record.requestedBy)?.departmentId === user.departmentId);
+  const events = getAll("events").filter((record) => user.role !== "HOD" || hodDepartment(record));
+  const eventIds = new Set(events.map((event) => event.id));
+  const registrations = getAll("registrations").filter((record) => eventIds.has(record.eventId));
+  const reportDepartments = getAll("departments").filter((dept) => user.role !== "HOD" || dept.id === user.departmentId);
+  const lateByDepartment = reportDepartments.map((dept) => ({ name: dept.name, value: late.filter((item) => item.departmentId === dept.id).length }));
   const complaintStatus = ["open", "assigned", "in_progress", "resolved"].map((status) => ({ name: status.replaceAll("_", " "), value: complaints.filter((item) => item.status === status).length }));
   function exportAll() {
-    csvDownload("campussphere-reports.csv", [["Report", "Metric", "Count"], ["Latecomers", "All records", late.length], ["Complaints", "Open/resolved", complaints.length], ["Gate passes", "All requests", passes.length]]);
+    const rows = [["Record type", "Record ID", "Person", "Department", "Status", "Date", "Details"]];
+    late.forEach((record) => rows.push(["Late arrival", record.id, personName(record.studentId), getDepartmentName(record.departmentId), record.idReturned ? "ID returned" : record.idCollected ? "ID held" : "Recorded", `${record.date} ${record.time}`, record.reason]));
+    complaints.forEach((record) => rows.push(["Complaint", record.id, personName(record.raisedBy), getDepartmentName(record.departmentId), record.status, record.createdAt, `${record.category}: ${record.description}`]));
+    passes.forEach((record) => rows.push(["Gate pass", record.id, personName(record.studentId), getDepartmentName(getAll("users").find((person) => person.id === record.studentId)?.departmentId), record.status, record.outTime, `${record.reason}; expected return ${record.expectedReturn}`]));
+    bookings.forEach((record) => rows.push(["Hall booking", record.id, personName(record.requestedBy), getDepartmentName(getAll("users").find((person) => person.id === record.requestedBy)?.departmentId), record.status, record.date, `${record.purpose}; ${venueName(record.venueId)} ${record.startTime}-${record.endTime}`]));
+    events.forEach((record) => rows.push(["Event", record.id, personName(record.coordinatorId), getDepartmentName(record.departmentId), record.status, record.date, `${record.title}; ${getAll("registrations").filter((reg) => reg.eventId === record.id).length} registered`]));
+    registrations.forEach((record) => rows.push(["Event attendance", record.id, personName(record.studentId), getDepartmentName(getAll("users").find((person) => person.id === record.studentId)?.departmentId), record.attended ? "Attended" : "Registered", record.attendedAt || "", `Event ${record.eventId}; team ${record.teamName || "individual"}`]));
+    csvDownload("campussphere-detailed-reports.csv", rows);
   }
   return <>
     <PageHeading eyebrow="ANALYTICS" title="Reports center" description="Campus-wide reports across every operational module." actions={<Button variant="secondary" onClick={exportAll}><Download size={15} /> Export CSV</Button>} />
