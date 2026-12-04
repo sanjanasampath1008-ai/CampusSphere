@@ -1,24 +1,27 @@
 import React from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { Bell, BookOpen, Building2, CalendarDays, Check, ChevronDown, ClipboardList, ClipboardCheck, DoorOpen, GraduationCap, LayoutDashboard, LogOut, Menu, Moon, Shield, Sun, Users, Wrench, X, Settings as SettingsIcon, PanelLeftClose, PanelLeftOpen, UserRound, ScanLine, FileWarning, FileText, Clock3, CalendarCheck, Search } from "lucide-react";
+import { Bell, BookOpen, Building2, CalendarDays, Check, ChevronDown, ClipboardList, ClipboardCheck, DoorOpen, GraduationCap, LayoutDashboard, LogOut, Menu, Moon, Shield, Sun, Users, Wrench, X, Settings as SettingsIcon, PanelLeftClose, PanelLeftOpen, UserRound, ScanLine, FileWarning, FileText, Clock3, CalendarCheck, Search, MessageSquare } from "lucide-react";
 import { getAll, sessionStore, themeStore } from "./data/db.js";
 import { isSupabaseConfigured } from "./data/supabase.js";
 import { logout as logoutUser, restoreSession } from "./services/auth.js";
 import { canAccessModule } from "./services/authorization.js";
 import { markAllRead, markRead } from "./services/notifications.js";
 import { Button, Card, Input, Badge, PageHeading } from "./components.jsx";
-import { HomeScreen, UsersScreen, ClassroomsScreen, BookingsScreen, LateScreen, ComplaintsScreen, GatePassScreen, SecurityScreen, EventsScreen, NotificationsScreen, SettingsScreen, ProfileScreen, DepartmentsScreen, AuditScreen, ReportsScreen, ApprovalsScreen } from "./screens.jsx";
+import { HomeScreen, UsersScreen, DirectoryScreen, ClassroomsScreen, BookingsScreen, LateScreen, ComplaintsScreen, GatePassScreen, SecurityScreen, EventsScreen, NotificationsScreen, SettingsScreen, ProfileScreen, DepartmentsScreen, AuditScreen, ReportsScreen, ApprovalsScreen } from "./screens.jsx";
 import { LandingPage, LoginPage, SignupPage, ForgotPasswordPage, AboutPage, PublicNavbar } from "./pages/PublicPages.jsx";
+import RoleHelpChat from "./components/RoleHelpChat.jsx";
+import CommunicationsScreen from "./communications.jsx";
 
 const roles = ["Super Admin", "Campus Administrator", "HOD", "Faculty/Staff", "Student", "Security Personnel", "Maintenance Staff", "Event Coordinator"];
 const navItems = [
   { label: "Dashboard", path: "/dashboard", icon: LayoutDashboard },
   { label: "Approvals", path: "/approvals", icon: ClipboardCheck },
   { label: "Users", path: "/admin/users", icon: Users, module: "people" },
+  { label: "People directory", path: "/directory", icon: Users, module: "directory" },
   { label: "Departments", path: "/admin/departments", icon: Building2, module: "people" },
   { label: "Settings", path: "/admin/settings", icon: SettingsIcon, module: "settings" },
-  { label: "Audit Log", path: "/admin/audit", icon: FileWarning, roles: ["Super Admin", "Campus Administrator"] },
+  { label: "Audit Log", path: "/admin/audit", icon: FileWarning, roles: ["Super Admin"] },
   { label: "Reports", path: "/reports", icon: CalendarCheck, roles: ["Super Admin", "Campus Administrator", "HOD"] },
   { label: "Classrooms", path: "/venues", icon: Building2, module: "classrooms" },
   { label: "Hall bookings", path: "/bookings", icon: DoorOpen, module: "bookings" },
@@ -28,6 +31,7 @@ const navItems = [
   { label: "Gate security", path: "/security", icon: ScanLine, module: "security" },
   { label: "Events", path: "/events", icon: CalendarDays, module: "events" },
   { label: "Notifications", path: "/notifications", icon: Bell, module: "notifications" },
+  { label: "Communications", path: "/communications", icon: MessageSquare },
   { label: "My Profile", path: "/profile", icon: UserRound },
   { label: "Help / About", path: "/about", icon: FileText }
 ];
@@ -40,11 +44,12 @@ function navForRole(role) {
 }
 const pageMap = {
   "/dashboard": { title: "Overview", component: HomeScreen },
-  "/approvals": { title: "Approvals", component: ApprovalsScreen, roles: ["Super Admin", "Campus Administrator", "HOD", "Faculty/Staff"] },
+  "/approvals": { title: "Approvals", component: ApprovalsScreen, roles: ["Super Admin", "Campus Administrator", "HOD"] },
   "/admin/users": { title: "People", component: UsersScreen, module: "people" },
+  "/directory": { title: "People directory", component: DirectoryScreen, module: "directory" },
   "/admin/departments": { title: "Departments", component: DepartmentsScreen, module: "people" },
   "/admin/settings": { title: "Settings", component: SettingsScreen, module: "settings" },
-  "/admin/audit": { title: "Audit log", component: AuditScreen, roles: ["Super Admin", "Campus Administrator"] },
+  "/admin/audit": { title: "Audit log", component: AuditScreen, roles: ["Super Admin"] },
   "/reports": { title: "Reports", component: ReportsScreen, roles: ["Super Admin", "Campus Administrator", "HOD"] },
   "/venues": { title: "Classroom information", component: ClassroomsScreen, module: "classrooms" },
   "/bookings": { title: "Hall bookings", component: BookingsScreen, module: "bookings" },
@@ -54,6 +59,7 @@ const pageMap = {
   "/security": { title: "Gate security", component: SecurityScreen, module: "security" },
   "/events": { title: "Events", component: EventsScreen, module: "events" },
   "/notifications": { title: "Notifications", component: NotificationsScreen, module: "notifications" },
+  "/communications": { title: "Communications", component: CommunicationsScreen },
   "/profile": { title: "My profile", component: ProfileScreen },
   "/about": { title: "About CampusSphere", component: AboutPage }
 };
@@ -74,6 +80,11 @@ function App() {
   }, []);
   React.useEffect(() => {
     if (!isSupabaseConfigured) return undefined;
+    if (location.pathname === "/forgot-password" && window.location.hash.includes("type=recovery")) {
+      setUser(null);
+      setAuthLoading(false);
+      return undefined;
+    }
     let active = true;
     restoreSession()
       .then((savedUser) => { if (active) setUser(savedUser); })
@@ -85,7 +96,7 @@ function App() {
       active = false;
       window.removeEventListener("campussphere:sync-error", handleSyncError);
     };
-  }, [toast]);
+  }, [location.pathname, toast]);
   React.useEffect(() => {
     document.documentElement.dataset.theme = theme;
     themeStore.write(theme);
@@ -162,6 +173,7 @@ function App() {
         </Routes>
       </motion.div></AnimatePresence>
     </main>
+    <RoleHelpChat user={user} />
     <ToastStack list={toastList} />
   </div>;
 }

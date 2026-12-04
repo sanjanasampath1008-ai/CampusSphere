@@ -3,7 +3,7 @@ import { supabase } from "./supabase.js";
 const DB_KEY = "campussphere-db-v1";
 const SESSION_KEY = "campussphere-session";
 const THEME_KEY = "campussphere-theme";
-const SEED_VERSION = 2;
+const SEED_VERSION = 3;
 const today = new Date();
 const day = (offset = 0) => new Date(today.getTime() + offset * 86400000).toISOString().slice(0, 10);
 const departments = ["CSE", "ECE", "MECH", "CIVIL"].map((name) => ({ id: `dep-${name.toLowerCase()}`, name }));
@@ -11,6 +11,9 @@ const roleUsers = [
   ["u-admin", "Aarav Mehta", "superadmin@campus.edu", "Super Admin", "cse"],
   ["u-campus", "Mira Shah", "admin@campus.edu", "Campus Administrator", "cse"],
   ["u-hod-cse", "Dr. Kavya Rao", "hod.cse@campus.edu", "HOD", "cse"],
+  ["u-hod-ece", "Dr. Arjun Nair", "hod.ece@campus.edu", "HOD", "ece"],
+  ["u-hod-mech", "Dr. Meera Iyer", "hod.mech@campus.edu", "HOD", "mech"],
+  ["u-hod-civil", "Dr. Rohan Menon", "hod.civil@campus.edu", "HOD", "civil"],
   ["u-faculty", "Ishaan Patel", "faculty@campus.edu", "Faculty/Staff", "ece"],
   ["u-student", "Aarohi Sen", "student@campus.edu", "Student", "cse"],
   ["u-security", "Rohan Das", "security@campus.edu", "Security Personnel", "civil"],
@@ -38,7 +41,7 @@ const venues = [
 ];
 const users = [...roleUsers, ...students];
 const lateRecords = Array.from({ length: 36 }, (_, i) => {
-  const student = i < 3 ? roleUsers[4] : students[(i - 3) % students.length];
+  const student = i < 3 ? roleUsers.find((user) => user.role === "Student") : students[(i - 3) % students.length];
   return { id: `late-${i + 1}`, studentId: student.id, date: day(-(i % 9 + 1)), time: `${8 + i % 2}:${String(i * 7 % 60).padStart(2, "0")}`, departmentId: student.departmentId, reason: ["Traffic delay", "Public transport", "Medical appointment", "Family emergency"][i % 4], idCollected: i % 3 !== 0, idReturned: i % 3 === 0, returnedAt: i % 3 === 0 ? "09:12" : null, recordedBy: "u-faculty", source: "manual" };
 });
 const bookings = [
@@ -65,7 +68,7 @@ const events = [
   { id: "event-7", title: "Engineering Research Day", description: "A cross-department afternoon of demonstrations and short talks.", date: day(11), startTime: "10:00", endTime: "15:00", venueId: "hall-2", coordinatorId: "u-coordinator", departmentId: "dep-ece", maxParticipants: 170, allowTeams: true, teamSize: 3, status: "pending_hod" },
   { id: "event-8", title: "Career Connections", description: "Meet alumni and learn about pathways into emerging fields.", date: day(15), startTime: "09:00", endTime: "12:00", venueId: "hall-1", coordinatorId: "u-coordinator", departmentId: "dep-mech", maxParticipants: 250, allowTeams: false, teamSize: 1, status: "rejected" }
 ];
-const registrationStudents = [roleUsers[4], ...students.slice(0, 20)];
+const registrationStudents = [roleUsers.find((user) => user.role === "Student"), ...students.slice(0, 20)];
 const registrations = registrationStudents.map((s, i) => ({ id: `reg-${i + 1}`, eventId: i < 7 ? "event-4" : "event-1", studentId: s.id, teamName: i >= 1 && i < 4 ? "Orbit Makers" : "", teamMembers: i >= 1 && i < 4 ? students.slice(0, 3).map((u) => u.id) : [], token: `REG-2026-${1001 + i}`, attended: i < 5, attendedAt: i < 5 ? `${day(-20)}T10:0${i}:00` : null, rating: i < 5 ? 4 + i % 2 : null, feedback: i < 5 ? "A memorable day with thoughtful sessions." : "" }));
 const gatePasses = [
   { id: "pass-1", studentId: "u-student", reason: "Medical appointment", outTime: "11:00", expectedReturn: "13:00", isOnDuty: false, eventId: null, status: "approved", approvedBy: "u-hod-cse", token: "PASS-ALPHA-9182", actualExit: null, actualReturn: null, exitLat: null, exitLng: null, returnLat: null, returnLng: null },
@@ -124,6 +127,12 @@ const seedData = {
     { id: "audit-2", userId: "u-maint", action: "Updated complaint", details: "Network drops during afternoon lab sessions", createdAt: new Date(Date.now() - 10800000).toISOString() },
     { id: "audit-3", userId: "u-coordinator", action: "Published event", details: "Future Forum 2026", createdAt: new Date(Date.now() - 86400000).toISOString() }
   ],
+  announcements: [],
+  messages: [],
+  leaveRequests: [],
+  escalations: [],
+  securityReports: [],
+  responsibilities: [],
   usedTokens: [],
   settings: [{ id: "campus", campusLat: 12.9716, campusLng: 77.5946, geofenceRadiusM: 650, repeatLateThreshold: 3, seedVersion: SEED_VERSION }]
 };
